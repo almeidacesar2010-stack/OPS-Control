@@ -14,6 +14,7 @@ import {
   Droplet, 
   Building2, 
   Boxes, 
+  Package,
   FileSpreadsheet, 
   CheckCircle2, 
   XCircle,
@@ -89,6 +90,12 @@ const MODULE_DEFINITIONS: { key: keyof ModuleVisibilityConfig; name: string; des
     name: 'Checklists Operacionais',
     description: 'Inspeções técnicas completas para CCU e Tanques 1.500L, 5.000L e 5.200L',
     icon: <FileSpreadsheet className="w-4 h-4 text-blue-500" />
+  },
+  {
+    key: 'stock',
+    name: 'Controle de Estoque & Almoxarifado',
+    description: 'Catálogo de produtos, entradas por NF, saídas por setor, kardex e reposição',
+    icon: <Package className="w-4 h-4 text-amber-500" />
   },
   {
     key: 'clients',

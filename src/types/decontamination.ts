@@ -124,7 +124,7 @@ export interface DecontaminationOperation {
   isOegFleet?: boolean; // Tanque pertencente à frota OEG (true = Frota OEG, false = Terceiro)
   client: string; // Cliente
   product: string; // Produto / Conteúdo
-  invoiceNumber: string; // Nota Fiscal de Entrada
+  invoiceNumber?: string; // Nota Fiscal de Entrada (opcional / descontinuado em novos cadastros)
   arrivalDate: string; // Data de Chegada na Base (YYYY-MM-DD)
   startDate?: string; // Data de Início da Descontaminação (YYYY-MM-DD)
   endDate?: string; // Data de Finalização da Descontaminação (YYYY-MM-DD)

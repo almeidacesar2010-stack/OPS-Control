@@ -121,6 +121,8 @@ import { DeletionRequest, ModuleVisibilityConfig, UserRole, AppUser } from './ty
 import { ChecklistsModule } from './components/ChecklistsModule';
 import { ChecklistModal } from './components/ChecklistModal';
 import { OperationalChecklistData, ChecklistModelType } from './types/checklists';
+import { StockItem, StockMovement, InboundItemDraft, OutboundItemDraft, DEFAULT_STOCK_CATEGORIES } from './types/stock';
+import { StockManagement } from './components/StockManagement';
 
 // Types
 interface Client {
@@ -532,7 +534,7 @@ const DocInspectionTableRow = ({
 function AppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'fleet' | 'decontamination' | 'checklists' | 'clients' | 'equipments' | 'approvals' | 'access' | 'settings' | 'audits'>('checklists');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'fleet' | 'decontamination' | 'checklists' | 'stock' | 'clients' | 'equipments' | 'approvals' | 'access' | 'settings' | 'audits'>('checklists');
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -541,6 +543,9 @@ function AppContent() {
   const [fleetHistory, setFleetHistory] = useState<FleetHistoryEntry[]>([]);
   const [decontaminationOperations, setDecontaminationOperations] = useState<DecontaminationOperation[]>([]);
   const [checklists, setChecklists] = useState<OperationalChecklistData[]>([]);
+  const [stockItems, setStockItems] = useState<StockItem[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [stockCategories, setStockCategories] = useState<string[]>(DEFAULT_STOCK_CATEGORIES);
   const [isChecklistModalOpen, setIsChecklistModalOpen] = useState(false);
   const [editingChecklist, setEditingChecklist] = useState<OperationalChecklistData | null>(null);
   const [appUsers, setAppUsers] = useState<AppUser[]>([]);
@@ -552,6 +557,7 @@ function AppContent() {
     fleet: { moderator: true, admin: false, user: false },
     decontamination: { moderator: true, admin: true, user: true },
     checklists: { moderator: true, admin: true, user: true },
+    stock: { moderator: true, admin: true, user: true },
     clients: { moderator: true, admin: true, user: false },
     equipments: { moderator: true, admin: true, user: true },
   });
@@ -574,6 +580,7 @@ function AppContent() {
   const isTabAllowed = (tab: string): boolean => {
     if (tab === 'checklists') return !!moduleVisibility.checklists?.[effectiveRole];
     if (tab === 'decontamination') return !!moduleVisibility.decontamination?.[effectiveRole];
+    if (tab === 'stock') return !!moduleVisibility.stock?.[effectiveRole];
     if (tab === 'dashboard') return !!moduleVisibility.dashboard?.[effectiveRole];
     if (tab === 'orders') return !!moduleVisibility.orders?.[effectiveRole];
     if (tab === 'fleet') return !!moduleVisibility.fleet?.[effectiveRole];
@@ -923,7 +930,8 @@ function AppContent() {
         const data = snapshot.data() as ModuleVisibilityConfig;
         setModuleVisibility({
           ...data,
-          checklists: data.checklists || { moderator: true, admin: true, user: true }
+          checklists: data.checklists || { moderator: true, admin: true, user: true },
+          stock: data.stock || { moderator: true, admin: true, user: true }
         });
       }
     });
@@ -949,6 +957,36 @@ function AppContent() {
       handleFirestoreError(error, OperationType.GET, 'checklists');
     });
 
+    const unsubStockItems = onSnapshot(collection(db, 'stockItems'), (snapshot) => {
+      const items = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StockItem[];
+      setStockItems(items.sort((a, b) => a.name.localeCompare(b.name)));
+    }, (error) => {
+      console.error("Stock items listener error:", error);
+      handleFirestoreError(error, OperationType.GET, 'stockItems');
+    });
+
+    const unsubStockMovements = onSnapshot(collection(db, 'stockMovements'), (snapshot) => {
+      const movements = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StockMovement[];
+      setStockMovements(movements.sort((a, b) => {
+        const tA = new Date(a.date || a.createdAt).getTime();
+        const tB = new Date(b.date || b.createdAt).getTime();
+        return tB - tA;
+      }));
+    }, (error) => {
+      console.error("Stock movements listener error:", error);
+      handleFirestoreError(error, OperationType.GET, 'stockMovements');
+    });
+
+    const unsubStockCategories = onSnapshot(doc(db, 'settings', 'stockCategories'), (docSnap) => {
+      if (docSnap.exists() && Array.isArray(docSnap.data()?.categories) && docSnap.data().categories.length > 0) {
+        setStockCategories(docSnap.data().categories);
+      } else {
+        setStockCategories(DEFAULT_STOCK_CATEGORIES);
+      }
+    }, (error) => {
+      console.warn("Stock categories listener note:", error);
+    });
+
     return () => {
       unsubOrders();
       unsubClients();
@@ -960,6 +998,9 @@ function AppContent() {
       unsubVisibility();
       unsubDelReqs();
       unsubChecklists();
+      unsubStockItems();
+      unsubStockMovements();
+      unsubStockCategories();
     };
   }, [user, isAuthReady, currentUserRole]);
 
@@ -3142,6 +3183,460 @@ const generatePDF = (order: any) => {
     }
   };
 
+  // Stock Management Handlers
+  const handleAddStockCategory = async (newCat: string) => {
+    if (!user) return;
+    const trimmed = newCat.trim();
+    if (!trimmed) return;
+    const currentList = stockCategories.length > 0 ? stockCategories : DEFAULT_STOCK_CATEGORIES;
+    if (currentList.some(c => c.toLowerCase() === trimmed.toLowerCase())) {
+      setGlobalError(`A categoria "${trimmed}" já está cadastrada.`);
+      return;
+    }
+    const updated = [...currentList, trimmed];
+    try {
+      await setDoc(doc(db, 'settings', 'stockCategories'), {
+        categories: updated,
+        updatedAt: serverTimestamp(),
+        updatedBy: currentUserName
+      }, { merge: true });
+      setStockCategories(updated);
+      setSuccessMessage(`Categoria "${trimmed}" cadastrada com sucesso!`);
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err: any) {
+      console.error("Error adding stock category:", err);
+      setGlobalError("Erro ao salvar categoria no banco.");
+    }
+  };
+
+  const handleDeleteStockCategory = async (catToDelete: string) => {
+    if (!user) return;
+    const currentList = stockCategories.length > 0 ? stockCategories : DEFAULT_STOCK_CATEGORIES;
+    const updated = currentList.filter(c => c !== catToDelete);
+    if (updated.length === 0) {
+      setGlobalError("Não é permitido excluir todas as categorias.");
+      return;
+    }
+    try {
+      await setDoc(doc(db, 'settings', 'stockCategories'), {
+        categories: updated,
+        updatedAt: serverTimestamp(),
+        updatedBy: currentUserName
+      }, { merge: true });
+      setStockCategories(updated);
+      setSuccessMessage(`Categoria "${catToDelete}" removida com sucesso!`);
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err: any) {
+      console.error("Error deleting stock category:", err);
+      setGlobalError("Erro ao remover categoria do banco.");
+    }
+  };
+
+  const handleSaveStockItem = async (itemData: Omit<StockItem, 'id' | 'createdAt'>, existingId?: string) => {
+    if (!user) return;
+    try {
+      if (existingId) {
+        await updateDoc(doc(db, 'stockItems', existingId), {
+          ...itemData,
+          updatedAt: serverTimestamp()
+        });
+        await addAuditLog('UPDATE', 'EQUIPMENT', existingId, `Atualizou item de estoque [${itemData.sku}] "${itemData.name}"`);
+        setSuccessMessage(`Item [${itemData.sku}] atualizado com sucesso!`);
+      } else {
+        const docRef = await addDoc(collection(db, 'stockItems'), {
+          ...itemData,
+          createdBy: currentUserName,
+          createdByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+
+        // If initial stock was provided on creation, record initial inbound
+        if (itemData.currentStock > 0) {
+          await addDoc(collection(db, 'stockMovements'), {
+            type: 'ENTRADA',
+            itemId: docRef.id,
+            itemSku: itemData.sku,
+            itemName: itemData.name,
+            quantity: itemData.currentStock,
+            unit: itemData.unit,
+            previousStock: 0,
+            newStock: itemData.currentStock,
+            date: new Date().toISOString().split('T')[0],
+            documentNumber: 'SALDO-INICIAL',
+            supplier: itemData.supplier || 'Cadastro Inicial',
+            reason: 'Saldo Inicial de Implantação',
+            userId: user.uid,
+            userName: currentUserName,
+            createdAt: serverTimestamp()
+          });
+        }
+
+        await addAuditLog('CREATE', 'EQUIPMENT', docRef.id, `Cadastrou novo material no estoque [${itemData.sku}] "${itemData.name}" (${itemData.currentStock} ${itemData.unit})`);
+        setSuccessMessage(`Item [${itemData.sku}] cadastrado com sucesso!`);
+      }
+      setTimeout(() => setSuccessMessage(null), 3500);
+    } catch (err: any) {
+      console.error("Error saving stock item:", err);
+      setGlobalError("Erro ao salvar item de estoque.");
+      handleFirestoreError(err, OperationType.WRITE, 'stockItems');
+      throw err;
+    }
+  };
+
+  const handleDeleteStockItem = async (itemId: string, itemName: string) => {
+    if (!user) return;
+    const item = stockItems.find(i => i.id === itemId);
+    const canDeleteThis = canDelete || isModerator || isAdmin || (item && ((item as any).createdByUid === user.uid || (item as any).createdBy === currentUserName));
+    
+    if (!canDeleteThis) {
+      handleOpenDeleteModal('Item de Estoque', itemId, 'stockItems', itemName);
+      return;
+    }
+    setConfirmModal({
+      isOpen: true,
+      title: 'Excluir Item do Estoque',
+      message: `Tem certeza que deseja excluir o item "${itemName}"? Esta ação removerá o material do catálogo.`,
+      type: 'danger',
+      onConfirm: async () => {
+        try {
+          await deleteDoc(doc(db, 'stockItems', itemId));
+          await addAuditLog('DELETE', 'EQUIPMENT', itemId, `Excluiu item de estoque "${itemName}"`);
+          setSuccessMessage('Item excluído com sucesso!');
+          setTimeout(() => setSuccessMessage(null), 3000);
+        } catch (error) {
+          console.error('Error deleting stock item:', error);
+          setGlobalError('Erro ao excluir item.');
+        } finally {
+          setConfirmModal(prev => ({ ...prev, isOpen: false }));
+        }
+      }
+    });
+  };
+
+  const handleConfirmInbound = async (data: {
+    documentNumber: string;
+    supplier: string;
+    date: string;
+    notes?: string;
+    items: InboundItemDraft[];
+  }) => {
+    if (!user) return;
+    try {
+      for (const item of data.items) {
+        const stockItem = stockItems.find(s => s.id === item.itemId);
+        const prevStock = stockItem?.currentStock || 0;
+        const newStock = prevStock + item.quantity;
+
+        await addDoc(collection(db, 'stockMovements'), {
+          type: 'ENTRADA',
+          itemId: item.itemId,
+          itemSku: item.sku,
+          itemName: item.name,
+          quantity: item.quantity,
+          unit: item.unit,
+          previousStock: prevStock,
+          newStock: newStock,
+          date: data.date,
+          documentNumber: data.documentNumber,
+          supplier: data.supplier,
+          reason: `Entrada NF ${data.documentNumber}`,
+          batchNumber: item.batchNumber || null,
+          expirationDate: item.expirationDate || null,
+          notes: data.notes || '',
+          userId: user.uid,
+          userName: currentUserName,
+          createdAt: serverTimestamp()
+        });
+
+        await updateDoc(doc(db, 'stockItems', item.itemId), {
+          currentStock: newStock,
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      await addAuditLog('CREATE', 'EQUIPMENT', data.documentNumber, `Registrou entrada por NF ${data.documentNumber} (${data.supplier}) com ${data.items.length} itens.`);
+      setSuccessMessage(`Entrada da NF ${data.documentNumber} registrada com sucesso!`);
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err: any) {
+      console.error("Error confirming inbound:", err);
+      setGlobalError("Erro ao registrar entrada de materiais.");
+      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      throw err;
+    }
+  };
+
+  const handleConfirmOutbound = async (data: {
+    sector: string;
+    recipient: string;
+    reason: string;
+    documentNumber?: string;
+    date: string;
+    notes?: string;
+    items: OutboundItemDraft[];
+  }) => {
+    if (!user) return;
+    try {
+      for (const item of data.items) {
+        const stockItem = stockItems.find(s => s.id === item.itemId);
+        const prevStock = stockItem?.currentStock || 0;
+        const newStock = Math.max(0, prevStock - item.quantity);
+
+        await addDoc(collection(db, 'stockMovements'), {
+          type: 'SAIDA',
+          itemId: item.itemId,
+          itemSku: item.sku,
+          itemName: item.name,
+          quantity: item.quantity,
+          unit: item.unit,
+          previousStock: prevStock,
+          newStock: newStock,
+          date: data.date,
+          documentNumber: data.documentNumber || '',
+          sector: data.sector,
+          recipient: data.recipient,
+          reason: data.reason,
+          notes: data.notes || '',
+          userId: user.uid,
+          userName: currentUserName,
+          createdAt: serverTimestamp()
+        });
+
+        await updateDoc(doc(db, 'stockItems', item.itemId), {
+          currentStock: newStock,
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      await addAuditLog('UPDATE', 'EQUIPMENT', data.sector, `Registrou saída de ${data.items.length} itens para o setor ${data.sector} (Solicitante: ${data.recipient}).`);
+      setSuccessMessage(`Saída de materiais registrada com sucesso!`);
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err: any) {
+      console.error("Error confirming outbound:", err);
+      setGlobalError("Erro ao registrar saída de materiais.");
+      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      throw err;
+    }
+  };
+
+  const handleConfirmAdjustment = async (data: {
+    itemId: string;
+    newStock: number;
+    reason: string;
+    notes?: string;
+  }) => {
+    if (!user) return;
+    try {
+      const stockItem = stockItems.find(s => s.id === data.itemId);
+      if (!stockItem) throw new Error("Item não encontrado.");
+
+      const prevStock = stockItem.currentStock || 0;
+      const diff = data.newStock - prevStock;
+
+      await addDoc(collection(db, 'stockMovements'), {
+        type: 'AJUSTE',
+        itemId: data.itemId,
+        itemSku: stockItem.sku,
+        itemName: stockItem.name,
+        quantity: Math.abs(diff),
+        unit: stockItem.unit,
+        previousStock: prevStock,
+        newStock: data.newStock,
+        date: new Date().toISOString().split('T')[0],
+        documentNumber: 'AJUSTE-INVENTARIO',
+        reason: data.reason,
+        notes: data.notes || '',
+        userId: user.uid,
+        userName: currentUserName,
+        createdAt: serverTimestamp()
+      });
+
+      await updateDoc(doc(db, 'stockItems', data.itemId), {
+        currentStock: data.newStock,
+        updatedAt: serverTimestamp()
+      });
+
+      await addAuditLog('UPDATE', 'EQUIPMENT', data.itemId, `Ajustou saldo do item [${stockItem.sku}] de ${prevStock} para ${data.newStock} ${stockItem.unit}. Motivo: ${data.reason}`);
+      setSuccessMessage(`Saldo do item [${stockItem.sku}] atualizado para ${data.newStock} ${stockItem.unit}!`);
+      setTimeout(() => setSuccessMessage(null), 3500);
+    } catch (err: any) {
+      console.error("Error confirming adjustment:", err);
+      setGlobalError("Erro ao realizar ajuste de estoque.");
+      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      throw err;
+    }
+  };
+
+  const handleReversalMovement = async (movement: StockMovement, reason: string) => {
+    if (!user || !isModerator) return;
+    try {
+      const stockItem = stockItems.find(s => s.id === movement.itemId);
+      if (!stockItem) throw new Error("Item não encontrado no catálogo.");
+
+      const prevStock = stockItem.currentStock || 0;
+      let newStock = prevStock;
+      if (movement.type === 'ENTRADA') {
+        newStock = Math.max(0, prevStock - movement.quantity);
+      } else if (movement.type === 'SAIDA') {
+        newStock = prevStock + movement.quantity;
+      } else if (movement.type === 'AJUSTE') {
+        newStock = movement.previousStock;
+      }
+
+      await updateDoc(doc(db, 'stockMovements', movement.id), {
+        isReversed: true,
+        reversedAt: serverTimestamp(),
+        reversedBy: currentUserName,
+        reversalReason: reason
+      });
+
+      await addDoc(collection(db, 'stockMovements'), {
+        type: 'ESTORNO',
+        itemId: movement.itemId,
+        itemSku: movement.itemSku,
+        itemName: movement.itemName,
+        quantity: movement.quantity,
+        unit: movement.unit,
+        previousStock: prevStock,
+        newStock: newStock,
+        date: new Date().toISOString().split('T')[0],
+        documentNumber: `ESTORNO-${movement.id.substring(0, 6)}`,
+        reason: `Estorno de ${movement.type}: ${reason}`,
+        reversedMovementId: movement.id,
+        userId: user.uid,
+        userName: currentUserName,
+        createdAt: serverTimestamp()
+      });
+
+      await updateDoc(doc(db, 'stockItems', movement.itemId), {
+        currentStock: newStock,
+        updatedAt: serverTimestamp()
+      });
+
+      await addAuditLog('UPDATE', 'EQUIPMENT', movement.id, `Estornou movimentação de ${movement.type} do item [${movement.itemSku}]. Motivo: ${reason}`);
+      setSuccessMessage(`Movimentação estornada com sucesso!`);
+      setTimeout(() => setSuccessMessage(null), 3500);
+    } catch (err: any) {
+      console.error("Error reversing movement:", err);
+      setGlobalError("Erro ao estornar movimentação.");
+      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      throw err;
+    }
+  };
+
+  const handleSeedDemoStock = async () => {
+    if (!user) return;
+    try {
+      const demoItems = [
+        {
+          sku: 'VALV-ESF-3P',
+          name: 'Válvula de Esfera 3" Passagem Plena Inox 316',
+          commercialName: 'Válvula 3 Pol. Tanque 5000L',
+          category: 'Peças & Válvulas' as const,
+          unit: 'UN' as const,
+          currentStock: 8,
+          minStock: 4,
+          location: 'Prateleira A1 - Box 2',
+          supplier: 'Válvulas & Conexões Brasil Ltda',
+          status: 'active' as const
+        },
+        {
+          sku: 'JUNT-PTFE-3P',
+          name: 'Junta de Vedação em PTFE (Teflon) 3" Envelopada',
+          commercialName: 'Junta Teflon 3 Pol.',
+          category: 'Juntas & Vedações' as const,
+          unit: 'UN' as const,
+          currentStock: 35,
+          minStock: 15,
+          location: 'Prateleira A2 - Gaveta 3',
+          supplier: 'Vedações Técnicas Rio',
+          status: 'active' as const
+        },
+        {
+          sku: 'QUIM-DESENG-50L',
+          name: 'Detergente Desengraxante Alcalino Biodegradável 50L',
+          commercialName: 'Desengraxante Industrial 50L',
+          category: 'Produtos Químicos & Descontaminação' as const,
+          unit: 'TB' as const,
+          currentStock: 2,
+          minStock: 5,
+          location: 'Dique Químico - Galpão 02',
+          supplier: 'Química Industrial Offshore',
+          status: 'active' as const
+        },
+        {
+          sku: 'EPI-LUV-NITR',
+          name: 'Luva de Proteção Nitrílica Cano Longo Tamanho G',
+          commercialName: 'Luva Nitrílica Resistente a Químicos',
+          category: 'EPIs & Segurança' as const,
+          unit: 'PAR' as const,
+          currentStock: 12,
+          minStock: 20,
+          location: 'Armário EPI - Box 1',
+          supplier: 'Segurança Total EPIs',
+          status: 'active' as const
+        },
+        {
+          sku: 'MANG-ESP-2P-6M',
+          name: 'Mangueira de Carga e Descarga Composta 2" x 6m Terminais Inox',
+          commercialName: 'Mangueira Descontaminação 2" 6m',
+          category: 'Mangueiras & Conexões' as const,
+          unit: 'UN' as const,
+          currentStock: 4,
+          minStock: 2,
+          location: 'Suporte de Mangueiras 01',
+          supplier: 'Flex Mangueiras Macaé',
+          status: 'active' as const
+        },
+        {
+          sku: 'PARAF-A4-M16',
+          name: 'Parafuso Sextavado Inox A4 M16 x 70mm com Porca e Arruela',
+          commercialName: 'Conjunto Parafuso Flange M16 Inox',
+          category: 'Fixadores & Parafusos' as const,
+          unit: 'JOGO' as const,
+          currentStock: 60,
+          minStock: 30,
+          location: 'Gaveteiro C3',
+          supplier: 'Fixadores Especiais SA',
+          status: 'active' as const
+        }
+      ];
+
+      for (const item of demoItems) {
+        const docRef = await addDoc(collection(db, 'stockItems'), {
+          ...item,
+          createdBy: currentUserName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+
+        await addDoc(collection(db, 'stockMovements'), {
+          type: 'ENTRADA',
+          itemId: docRef.id,
+          itemSku: item.sku,
+          itemName: item.name,
+          quantity: item.currentStock,
+          unit: item.unit,
+          previousStock: 0,
+          newStock: item.currentStock,
+          date: new Date().toISOString().split('T')[0],
+          documentNumber: 'IMPLANTACAO-ESTOQUE',
+          supplier: item.supplier,
+          reason: 'Carga Inicial de Demonstração',
+          userId: user.uid,
+          userName: currentUserName,
+          createdAt: serverTimestamp()
+        });
+      }
+
+      setSuccessMessage('Amostras de materiais carregadas com sucesso no estoque!');
+      setTimeout(() => setSuccessMessage(null), 3500);
+    } catch (err: any) {
+      console.error('Seed demo stock error:', err);
+      setGlobalError('Erro ao carregar amostras de estoque.');
+    }
+  };
+
   const handleUpdateUserRole = async (userId: string, newRole: UserRole) => {
     if (!user) return;
     try {
@@ -3947,6 +4442,22 @@ const generatePDF = (order: any) => {
               </button>
             )}
 
+            {isTabAllowed('stock') && (
+              <button
+                onClick={() => { setActiveTab('stock'); window.location.hash = 'stock'; }}
+                className={cn(
+                  "sidebar-item w-full group",
+                  activeTab === 'stock' ? "sidebar-item-active" : "sidebar-item-inactive"
+                )}
+              >
+                <div className={cn("p-2 rounded-xl transition-all duration-300", activeTab === 'stock' ? "bg-amber-600 text-white" : "bg-slate-50 dark:bg-slate-800 group-hover:bg-amber-50 dark:group-hover:bg-amber-900/30 group-hover:text-amber-600 dark:group-hover:text-amber-400")}>
+                  <Boxes className="w-4 h-4" />
+                </div>
+                Estoque & Materiais
+                {activeTab === 'stock' && <motion.div layoutId="active-pill" className="absolute right-4 w-1.5 h-1.5 bg-amber-600 rounded-full" />}
+              </button>
+            )}
+
             {isTabAllowed('clients') && (
               <button
                 onClick={() => { setActiveTab('clients'); window.location.hash = 'clients'; }}
@@ -4159,6 +4670,7 @@ const generatePDF = (order: any) => {
                  activeTab === 'fleet' ? 'Gestão da Frota' :
                  activeTab === 'decontamination' ? 'Descontaminação' :
                  activeTab === 'checklists' ? 'Checklists Operacionais' :
+                 activeTab === 'stock' ? 'Controle de Estoque & Materiais' :
                  activeTab === 'clients' ? 'Gestão de Clientes' : 
                  activeTab === 'equipments' ? 'Gestão de Equipamentos' :
                  activeTab === 'approvals' ? 'Aprovações Pendentes' :
@@ -4178,6 +4690,7 @@ const generatePDF = (order: any) => {
                     activeTab === 'fleet' ? 'Controle de ativos e inspeções PCP' :
                     activeTab === 'decontamination' ? 'Controle de lavagem e descontaminação' :
                     activeTab === 'checklists' ? 'Inspeções técnicas e laudos normativos' :
+                    activeTab === 'stock' ? 'Gestão de materiais, requisições por setor e kardex' :
                     activeTab === 'clients' ? 'Base de parceiros' :
                     activeTab === 'equipments' ? 'Ativos registrados' :
                     activeTab === 'approvals' ? 'Solicitações e autorizações' :
@@ -4902,6 +5415,26 @@ const generatePDF = (order: any) => {
                     handleDeleteChecklist(id, name);
                   }}
                   logoUrl={logoUrl}
+                />
+              ) : activeTab === 'stock' ? (
+                <StockManagement
+                  stockItems={stockItems}
+                  stockMovements={stockMovements}
+                  canDelete={canDelete}
+                  isModerator={isModerator}
+                  currentUserId={user?.uid || ''}
+                  currentUserName={currentUserName}
+                  categories={stockCategories}
+                  onAddCategory={handleAddStockCategory}
+                  onDeleteCategory={handleDeleteStockCategory}
+                  onSaveItem={handleSaveStockItem}
+                  onDeleteItem={handleDeleteStockItem}
+                  onRequestDelete={handleOpenDeleteModal}
+                  onConfirmInbound={handleConfirmInbound}
+                  onConfirmOutbound={handleConfirmOutbound}
+                  onConfirmAdjustment={handleConfirmAdjustment}
+                  onReversalMovement={handleReversalMovement}
+                  onSeedDemoStock={handleSeedDemoStock}
                 />
               ) : activeTab === 'orders' ? (
                 <div className="space-y-6">

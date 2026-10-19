@@ -476,7 +476,7 @@ export function DecontaminationManagement({
     return calculateContaminationIndicators(dateFilteredOperations);
   }, [dateFilteredOperations]);
 
-  // Count operations with pending information (missing product or missing invoice)
+  // Count operations with pending information (missing product)
   const pendingInfoCount = useMemo(() => {
     return tableBaseOperations.filter(op => {
       if (searchTerm.trim()) {
@@ -497,7 +497,7 @@ export function DecontaminationManagement({
       if (selectedContaminationFilter === 'yes' && !op.hasContamination) return false;
       if (selectedContaminationFilter === 'no' && op.hasContamination) return false;
 
-      return (!op.product || op.product.trim() === '') || (!op.invoiceNumber || op.invoiceNumber.trim() === '');
+      return !op.product || op.product.trim() === '';
     }).length;
   }, [
     tableBaseOperations, 
@@ -543,8 +543,8 @@ export function DecontaminationManagement({
       if (selectedContaminationFilter === 'yes' && !op.hasContamination) return false;
       if (selectedContaminationFilter === 'no' && op.hasContamination) return false;
 
-      // Pending Info filter (Produto ou NF vazios)
-      const isPending = (!op.product || op.product.trim() === '') || (!op.invoiceNumber || op.invoiceNumber.trim() === '');
+      // Pending Info filter (Produto vazio)
+      const isPending = !op.product || op.product.trim() === '';
       if (selectedPendingFilter === 'pending' && !isPending) return false;
       if (selectedPendingFilter === 'complete' && isPending) return false;
 
@@ -1536,7 +1536,7 @@ export function DecontaminationManagement({
               <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Buscar por tanque, cliente, produto, NF..."
+                placeholder="Buscar por tanque, cliente, produto..."
                 value={searchTerm}
                 onChange={e => {
                   setSearchTerm(e.target.value);
@@ -1765,8 +1765,7 @@ export function DecontaminationManagement({
                   const deconHours = getDeconTimeHours(op);
 
                   const isMissingProduct = !op.product || op.product.trim() === '';
-                  const isMissingInvoice = !op.invoiceNumber || op.invoiceNumber.trim() === '';
-                  const isPending = isMissingProduct || isMissingInvoice;
+                  const isPending = isMissingProduct;
 
                   // Standardized Status Badge Mapping
                   // Aguardando -> Yellow (amber)
@@ -1809,7 +1808,7 @@ export function DecontaminationManagement({
                             </span>
                           )}
                           {isPending && (
-                            <span className="px-2 py-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 rounded-lg text-[9px] font-black uppercase flex items-center gap-1" title="Informações Pendentes (Produto ou NF)">
+                            <span className="px-2 py-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30 rounded-lg text-[9px] font-black uppercase flex items-center gap-1" title="Informações Pendentes (Produto não informado)">
                               <AlertTriangle className="w-2.5 h-2.5 text-amber-500 shrink-0" />
                               <span>Inf. Pendente</span>
                             </span>
@@ -1834,13 +1833,10 @@ export function DecontaminationManagement({
 
                       {/* Invoice Cell */}
                       <td className="p-3.5 text-slate-500 uppercase">
-                        {isMissingInvoice ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 rounded-lg text-[10px] font-black uppercase">
-                            <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
-                            <span>NF não informada</span>
-                          </span>
-                        ) : (
+                        {op.invoiceNumber ? (
                           op.invoiceNumber
+                        ) : (
+                          <span className="text-slate-400 dark:text-slate-600 font-normal">—</span>
                         )}
                       </td>
                       <td className="p-3.5 text-slate-600 dark:text-slate-400">{formatDateDisplay(op.arrivalDate)}</td>

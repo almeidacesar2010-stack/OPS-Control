@@ -291,6 +291,58 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["checklistType", "equipmentFamily", "equipmentTag", "clientName", "inspectionDate", "inspectorName", "status", "userId"]
+    },
+    "stockItem": {
+      "title": "Stock Item",
+      "description": "Represents an inventory item or product catalog entry.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string" },
+        "name": { "type": "string" },
+        "commercialName": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "unit": { "type": "string" },
+        "currentStock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "location": { "type": "string" },
+        "supplier": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "notes": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "name", "category", "unit", "currentStock", "minStock", "status"]
+    },
+    "stockMovement": {
+      "title": "Stock Movement",
+      "description": "Represents an inventory movement (entry, exit, adjustment, reversal).",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["ENTRADA", "SAIDA", "AJUSTE", "ESTORNO"] },
+        "itemId": { "type": "string" },
+        "itemSku": { "type": "string" },
+        "itemName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string" },
+        "previousStock": { "type": "number" },
+        "newStock": { "type": "number" },
+        "date": { "type": "string" },
+        "documentNumber": { "type": "string" },
+        "supplier": { "type": "string" },
+        "recipient": { "type": "string" },
+        "sector": { "type": "string" },
+        "reason": { "type": "string" },
+        "batchNumber": { "type": "string" },
+        "expirationDate": { "type": "string" },
+        "notes": { "type": "string" },
+        "isReversed": { "type": "boolean" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "itemId", "itemSku", "quantity", "unit", "previousStock", "newStock", "date", "reason", "userId"]
     }
   },
   "firestore": {
@@ -321,6 +373,14 @@
     "/decontaminationCertificates/{certId}": {
       "schema": "decontaminationCertificate",
       "description": "Collection of decontamination certificates."
+    },
+    "/stockItems/{itemId}": {
+      "schema": "stockItem",
+      "description": "Collection of stock / inventory catalog items."
+    },
+    "/stockMovements/{movementId}": {
+      "schema": "stockMovement",
+      "description": "Collection of stock movements and kardex ledger."
     }
   }
 }

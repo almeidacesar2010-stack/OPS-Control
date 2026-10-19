@@ -9,6 +9,7 @@ export type ModuleKey =
   | 'fleet' 
   | 'decontamination' 
   | 'checklists'
+  | 'stock'
   | 'clients' 
   | 'equipments' 
   | 'approvals' 
@@ -28,6 +29,7 @@ export type ModuleVisibilityConfig = {
   fleet: RoleVisibility;
   decontamination: RoleVisibility;
   checklists: RoleVisibility;
+  stock: RoleVisibility;
   clients: RoleVisibility;
   equipments: RoleVisibility;
 };
@@ -90,6 +92,7 @@ export interface Equipment {
 }
 
 export * from './fleet';
+export * from './stock';
 
 export interface AppUser {
   id: string;

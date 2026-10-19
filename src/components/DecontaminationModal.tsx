@@ -25,7 +25,6 @@ export function DecontaminationModal({
   const [isOegFleet, setIsOegFleet] = useState(false);
   const [client, setClient] = useState('');
   const [product, setProduct] = useState('');
-  const [invoiceNumber, setInvoiceNumber] = useState('');
   const [arrivalDate, setArrivalDate] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -43,7 +42,6 @@ export function DecontaminationModal({
       setIsOegFleet(Boolean(editingOperation.isOegFleet));
       setClient(editingOperation.client ? editingOperation.client.toUpperCase() : '');
       setProduct(editingOperation.product ? editingOperation.product.toUpperCase() : '');
-      setInvoiceNumber(editingOperation.invoiceNumber ? editingOperation.invoiceNumber.toUpperCase() : '');
       setArrivalDate(editingOperation.arrivalDate ? editingOperation.arrivalDate.slice(0, 10) : '');
       setStartDate(editingOperation.startDate ? editingOperation.startDate.slice(0, 10) : '');
       setEndDate(editingOperation.endDate ? editingOperation.endDate.slice(0, 10) : '');
@@ -56,7 +54,6 @@ export function DecontaminationModal({
       setIsOegFleet(false);
       setClient('');
       setProduct('');
-      setInvoiceNumber('');
       setArrivalDate(format(new Date(), 'yyyy-MM-dd'));
       setStartDate('');
       setEndDate('');
@@ -92,7 +89,7 @@ export function DecontaminationModal({
         isOegFleet,
         client: client.trim().toUpperCase(),
         product: product.trim().toUpperCase(),
-        invoiceNumber: invoiceNumber.trim().toUpperCase(),
+        ...(editingOperation?.invoiceNumber ? { invoiceNumber: editingOperation.invoiceNumber } : {}),
         arrivalDate: arrivalDate.trim(),
         startDate: startDate.trim(),
         endDate: endDate.trim(),
@@ -232,57 +229,30 @@ export function DecontaminationModal({
             </div>
           </div>
 
-          {/* Product & Invoice */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-black uppercase text-slate-700 dark:text-slate-300 tracking-wider mb-2">
-                Produto / Conteúdo
-              </label>
-              <input
-                type="text"
-                placeholder="EX: ÓLEO SINTÉTICO, SOLVENTE (OPCIONAL)..."
-                value={product}
-                onChange={e => setProduct(e.target.value.toUpperCase())}
-                onPaste={e => {
-                  e.preventDefault();
-                  const pastedText = e.clipboardData.getData('text');
-                  if (pastedText) {
-                    const uppercaseText = pastedText.toUpperCase();
-                    const target = e.target as HTMLInputElement;
-                    const start = target.selectionStart || 0;
-                    const end = target.selectionEnd || 0;
-                    const nextVal = (product.slice(0, start) + uppercaseText + product.slice(end)).toUpperCase();
-                    setProduct(nextVal);
-                  }
-                }}
-                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 uppercase transition-all"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-black uppercase text-slate-700 dark:text-slate-300 tracking-wider mb-2">
-                Nota Fiscal de Entrada (NF)
-              </label>
-              <input
-                type="text"
-                placeholder="EX: NF-12345 (OPCIONAL)"
-                value={invoiceNumber}
-                onChange={e => setInvoiceNumber(e.target.value.toUpperCase())}
-                onPaste={e => {
-                  e.preventDefault();
-                  const pastedText = e.clipboardData.getData('text');
-                  if (pastedText) {
-                    const uppercaseText = pastedText.toUpperCase();
-                    const target = e.target as HTMLInputElement;
-                    const start = target.selectionStart || 0;
-                    const end = target.selectionEnd || 0;
-                    const nextVal = (invoiceNumber.slice(0, start) + uppercaseText + invoiceNumber.slice(end)).toUpperCase();
-                    setInvoiceNumber(nextVal);
-                  }
-                }}
-                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 uppercase transition-all"
-              />
-            </div>
+          {/* Product / Conteúdo */}
+          <div>
+            <label className="block text-xs font-black uppercase text-slate-700 dark:text-slate-300 tracking-wider mb-2">
+              Produto / Conteúdo
+            </label>
+            <input
+              type="text"
+              placeholder="EX: ÓLEO SINTÉTICO, SOLVENTE (OPCIONAL)..."
+              value={product}
+              onChange={e => setProduct(e.target.value.toUpperCase())}
+              onPaste={e => {
+                e.preventDefault();
+                const pastedText = e.clipboardData.getData('text');
+                if (pastedText) {
+                  const uppercaseText = pastedText.toUpperCase();
+                  const target = e.target as HTMLInputElement;
+                  const start = target.selectionStart || 0;
+                  const end = target.selectionEnd || 0;
+                  const nextVal = (product.slice(0, start) + uppercaseText + product.slice(end)).toUpperCase();
+                  setProduct(nextVal);
+                }
+              }}
+              className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl font-bold text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 uppercase transition-all"
+            />
           </div>
 
           {/* Dates Row (type="date" - dd/mm/yyyy) */}

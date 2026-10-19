@@ -102,5 +102,22 @@ service cloud.firestore {
       allow create: if true;
       allow update, delete: if false;
     }
+
+    match /stockItems/{itemId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated();
+      allow delete: if isAuthenticated() && (
+        isModerator() || 
+        isAdmin() || 
+        (resource.data.createdByUid != null && resource.data.createdByUid == request.auth.uid) ||
+        (resource.data.createdBy != null && resource.data.createdBy == request.auth.uid)
+      );
+    }
+
+    match /stockMovements/{movementId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated();
+      allow delete: if isAuthenticated() && isModerator();
+    }
   }
 }

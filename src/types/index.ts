@@ -10,6 +10,7 @@ export type ModuleKey =
   | 'decontamination' 
   | 'checklists'
   | 'stock'
+  | 'rnc'
   | 'clients' 
   | 'equipments' 
   | 'approvals' 
@@ -30,9 +31,55 @@ export type ModuleVisibilityConfig = {
   decontamination: RoleVisibility;
   checklists: RoleVisibility;
   stock: RoleVisibility;
+  rnc: RoleVisibility;
   clients: RoleVisibility;
   equipments: RoleVisibility;
 };
+
+export const DEFAULT_MODULE_VISIBILITY: ModuleVisibilityConfig = {
+  dashboard: { moderator: true, admin: false, user: false },
+  orders: { moderator: true, admin: false, user: false },
+  fleet: { moderator: true, admin: false, user: false },
+  decontamination: { moderator: true, admin: true, user: true },
+  checklists: { moderator: true, admin: true, user: true },
+  stock: { moderator: true, admin: false, user: false },
+  rnc: { moderator: true, admin: false, user: false },
+  clients: { moderator: true, admin: true, user: false },
+  equipments: { moderator: true, admin: true, user: true },
+};
+
+export function normalizeUserRole(rawRole: unknown): UserRole {
+  const normalized = String(rawRole || 'user').trim().toLowerCase();
+  if (normalized === 'moderator' || normalized === 'moderador') return 'moderator';
+  if (normalized === 'admin' || normalized === 'adm' || normalized === 'administrador') return 'admin';
+  return 'user';
+}
+
+export function normalizeModuleVisibility(raw?: any): ModuleVisibilityConfig {
+  const keys: (keyof ModuleVisibilityConfig)[] = [
+    'dashboard',
+    'orders',
+    'fleet',
+    'decontamination',
+    'checklists',
+    'stock',
+    'rnc',
+    'clients',
+    'equipments',
+  ];
+
+  const normalized = {} as ModuleVisibilityConfig;
+  for (const key of keys) {
+    const fallback = DEFAULT_MODULE_VISIBILITY[key];
+    const entry = raw && typeof raw === 'object' ? raw[key] : undefined;
+    normalized[key] = {
+      moderator: true,
+      admin: typeof entry?.admin === 'boolean' ? entry.admin : fallback.admin,
+      user: typeof entry?.user === 'boolean' ? entry.user : fallback.user,
+    };
+  }
+  return normalized;
+}
 
 export interface DeletionRequest {
   id: string;
@@ -93,6 +140,7 @@ export interface Equipment {
 
 export * from './fleet';
 export * from './stock';
+export * from './rnc';
 
 export interface AppUser {
   id: string;

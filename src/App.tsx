@@ -100,7 +100,8 @@ import {
   KeyRound,
   FileSignature,
   ClipboardCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  FileWarning
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './lib/utils';
@@ -117,12 +118,14 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { hashPassword, findUserByUsernameOrEmail, getUsernameInternalEmail } from './utils/authUtils';
 import { optimizeSignatureImage, saveUserProfileData } from './utils/userSignatureHelper';
 import { DeleteRequestModal } from './components/DeleteRequestModal';
-import { DeletionRequest, ModuleVisibilityConfig, UserRole, AppUser } from './types';
+import { DeletionRequest, ModuleVisibilityConfig, UserRole, AppUser, DEFAULT_MODULE_VISIBILITY, normalizeModuleVisibility, normalizeUserRole } from './types';
 import { ChecklistsModule } from './components/ChecklistsModule';
 import { ChecklistModal } from './components/ChecklistModal';
 import { OperationalChecklistData, ChecklistModelType } from './types/checklists';
 import { StockItem, StockMovement, InboundItemDraft, OutboundItemDraft, DEFAULT_STOCK_CATEGORIES } from './types/stock';
 import { StockManagement } from './components/StockManagement';
+import { NonConformanceReport } from './types/rnc';
+import { RNCManagement } from './components/RNCManagement';
 
 // Types
 interface Client {
@@ -534,7 +537,7 @@ const DocInspectionTableRow = ({
 function AppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'fleet' | 'decontamination' | 'checklists' | 'stock' | 'clients' | 'equipments' | 'approvals' | 'access' | 'settings' | 'audits'>('checklists');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'orders' | 'fleet' | 'decontamination' | 'checklists' | 'stock' | 'rnc' | 'clients' | 'equipments' | 'approvals' | 'access' | 'settings' | 'audits'>('checklists');
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [orders, setOrders] = useState<ServiceOrder[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -546,21 +549,13 @@ function AppContent() {
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [stockCategories, setStockCategories] = useState<string[]>(DEFAULT_STOCK_CATEGORIES);
+  const [rncReports, setRncReports] = useState<NonConformanceReport[]>([]);
   const [isChecklistModalOpen, setIsChecklistModalOpen] = useState(false);
   const [editingChecklist, setEditingChecklist] = useState<OperationalChecklistData | null>(null);
   const [appUsers, setAppUsers] = useState<AppUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [currentUserRole, setCurrentUserRole] = useState<UserRole>('user');
-  const [moduleVisibility, setModuleVisibility] = useState<ModuleVisibilityConfig>({
-    dashboard: { moderator: true, admin: false, user: false },
-    orders: { moderator: true, admin: false, user: false },
-    fleet: { moderator: true, admin: false, user: false },
-    decontamination: { moderator: true, admin: true, user: true },
-    checklists: { moderator: true, admin: true, user: true },
-    stock: { moderator: true, admin: true, user: true },
-    clients: { moderator: true, admin: true, user: false },
-    equipments: { moderator: true, admin: true, user: true },
-  });
+  const [moduleVisibility, setModuleVisibility] = useState<ModuleVisibilityConfig>(DEFAULT_MODULE_VISIBILITY);
   const [deletionRequests, setDeletionRequests] = useState<DeletionRequest[]>([]);
   const [activeRolePreview, setActiveRolePreview] = useState<UserRole | null>(null);
   const [mustChangePasswordUser, setMustChangePasswordUser] = useState<{
@@ -581,6 +576,7 @@ function AppContent() {
     if (tab === 'checklists') return !!moduleVisibility.checklists?.[effectiveRole];
     if (tab === 'decontamination') return !!moduleVisibility.decontamination?.[effectiveRole];
     if (tab === 'stock') return !!moduleVisibility.stock?.[effectiveRole];
+    if (tab === 'rnc') return !!moduleVisibility.rnc?.[effectiveRole];
     if (tab === 'dashboard') return !!moduleVisibility.dashboard?.[effectiveRole];
     if (tab === 'orders') return !!moduleVisibility.orders?.[effectiveRole];
     if (tab === 'fleet') return !!moduleVisibility.fleet?.[effectiveRole];
@@ -600,7 +596,7 @@ function AppContent() {
         ? 'checklists'
         : (isTabAllowed('decontamination')
           ? 'decontamination'
-          : (['checklists', 'decontamination', 'equipments', 'clients', 'orders', 'fleet', 'dashboard', 'approvals', 'access', 'settings', 'audits'] as const).find(t => isTabAllowed(t)) || 'checklists');
+          : (['checklists', 'decontamination', 'equipments', 'clients', 'orders', 'fleet', 'dashboard', 'stock', 'rnc', 'approvals', 'access', 'settings', 'audits'] as const).find(t => isTabAllowed(t)) || 'checklists');
       
       if (activeTab !== fallbackTab) {
         setActiveTab(fallbackTab as any);
@@ -623,7 +619,11 @@ function AppContent() {
           }
         } else {
           // Silent block & redirect to allowed page
-          const fallback = isTabAllowed('checklists') ? 'checklists' : (isTabAllowed('decontamination') ? 'decontamination' : 'equipments');
+          const fallback = isTabAllowed('checklists')
+            ? 'checklists'
+            : (isTabAllowed('decontamination')
+              ? 'decontamination'
+              : (['checklists', 'decontamination', 'equipments', 'clients', 'orders', 'fleet', 'dashboard', 'stock', 'rnc', 'approvals', 'access', 'settings', 'audits'] as const).find(t => isTabAllowed(t)) || 'checklists');
           setActiveTab(fallback as any);
           window.location.hash = fallback;
         }
@@ -927,13 +927,13 @@ function AppContent() {
 
     const unsubVisibility = onSnapshot(doc(db, 'settings', 'moduleVisibility'), (snapshot) => {
       if (snapshot.exists()) {
-        const data = snapshot.data() as ModuleVisibilityConfig;
-        setModuleVisibility({
-          ...data,
-          checklists: data.checklists || { moderator: true, admin: true, user: true },
-          stock: data.stock || { moderator: true, admin: true, user: true }
-        });
+        const normalized = normalizeModuleVisibility(snapshot.data());
+        setModuleVisibility(normalized);
+      } else {
+        setModuleVisibility(DEFAULT_MODULE_VISIBILITY);
       }
+    }, (error) => {
+      console.error("Module visibility listener error:", error);
     });
 
     const unsubDelReqs = onSnapshot(collection(db, 'deletionRequests'), (snapshot) => {
@@ -987,6 +987,18 @@ function AppContent() {
       console.warn("Stock categories listener note:", error);
     });
 
+    const unsubRNCReports = onSnapshot(collection(db, 'rncReports'), (snapshot) => {
+      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as NonConformanceReport[];
+      setRncReports(list.sort((a, b) => {
+        const tA = (a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.openDate || 0).getTime());
+        const tB = (b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.openDate || 0).getTime());
+        return tB - tA;
+      }));
+    }, (error) => {
+      console.error("RNC listener error:", error);
+      handleFirestoreError(error, OperationType.GET, 'rncReports');
+    });
+
     return () => {
       unsubOrders();
       unsubClients();
@@ -1001,6 +1013,7 @@ function AppContent() {
       unsubStockItems();
       unsubStockMovements();
       unsubStockCategories();
+      unsubRNCReports();
     };
   }, [user, isAuthReady, currentUserRole]);
 
@@ -1055,7 +1068,7 @@ function AppContent() {
           setMustChangePasswordUser(null);
         }
 
-        const role = data.role || 'user';
+        const role = normalizeUserRole(data.role);
         console.log("Current user role updated:", role);
         setCurrentUserRole(role);
         setProfileForm({
@@ -1112,7 +1125,10 @@ function AppContent() {
     // Users Listener for all users (to keep signatures, job titles, and names up to date)
     const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
       console.log(`Received ${snapshot.docs.length} users from Firestore`);
-      setAppUsers(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as AppUser[]);
+      setAppUsers(snapshot.docs.map(d => {
+        const raw = d.data();
+        return { id: d.id, ...raw, role: normalizeUserRole(raw.role) };
+      }) as AppUser[]);
     }, (error) => {
       console.error("Users listener error:", error);
     });
@@ -2905,13 +2921,12 @@ const generatePDF = (order: any) => {
 
   const handleDeleteDecontaminationOperation = async (id: string) => {
     if (!user) return;
-    const op = decontaminationOperations.find(o => o.id === id);
-    const tag = op?.equipmentNumber || 'Tanque';
-
-    if (!isModerator) {
-      handleOpenDeleteModal('Operação de Descontaminação', id, 'decontaminationOperations', tag);
+    if (!isModerator && !isAdmin) {
+      setGlobalError('Apenas Administradores e Moderadores podem excluir operações de descontaminação.');
       return;
     }
+    const op = decontaminationOperations.find(o => o.id === id);
+    const tag = op?.equipmentNumber || 'Tanque';
 
     setConfirmModal({
       isOpen: true,
@@ -3167,7 +3182,9 @@ const generatePDF = (order: any) => {
   const handleUpdateModuleVisibility = async (newConfig: ModuleVisibilityConfig) => {
     if (!user) return;
     try {
-      await setDoc(doc(db, 'settings', 'moduleVisibility'), newConfig);
+      const normalized = normalizeModuleVisibility(newConfig);
+      setModuleVisibility(normalized);
+      await setDoc(doc(db, 'settings', 'moduleVisibility'), normalized);
       await addAuditLog(
         'UPDATE',
         'SETTINGS',
@@ -3634,6 +3651,51 @@ const generatePDF = (order: any) => {
     } catch (err: any) {
       console.error('Seed demo stock error:', err);
       setGlobalError('Erro ao carregar amostras de estoque.');
+    }
+  };
+
+  const handleSaveRNC = async (reportData: Partial<NonConformanceReport>, id?: string) => {
+    if (!user) return;
+    try {
+      if (id) {
+        await updateDoc(doc(db, 'rncReports', id), {
+          ...reportData,
+          updatedAt: serverTimestamp()
+        });
+        await addAuditLog('UPDATE', 'EQUIPMENT', id, `Atualizou RNC #${reportData.reportNumber}`);
+        setSuccessMessage(`RNC ${reportData.reportNumber} atualizada com sucesso!`);
+      } else {
+        const docRef = await addDoc(collection(db, 'rncReports'), {
+          ...reportData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          userId: user.uid,
+          userName: currentUserName
+        });
+        await addAuditLog('CREATE', 'EQUIPMENT', docRef.id, `Emitiu RNC #${reportData.reportNumber}`);
+        setSuccessMessage(`RNC ${reportData.reportNumber} emitida com sucesso!`);
+      }
+      setTimeout(() => setSuccessMessage(null), 3500);
+    } catch (err: any) {
+      console.error("Error saving RNC:", err);
+      setGlobalError("Erro ao salvar Relatório de Não Conformidade.");
+      handleFirestoreError(err, OperationType.WRITE, 'rncReports');
+      throw err;
+    }
+  };
+
+  const handleDeleteRNC = async (id: string, reportNumber: string) => {
+    if (!user) return;
+    try {
+      await deleteDoc(doc(db, 'rncReports', id));
+      await addAuditLog('DELETE', 'EQUIPMENT', id, `Excluiu RNC #${reportNumber}`);
+      setSuccessMessage(`RNC ${reportNumber} excluída com sucesso!`);
+      setTimeout(() => setSuccessMessage(null), 3000);
+    } catch (err: any) {
+      console.error("Error deleting RNC:", err);
+      setGlobalError("Erro ao excluir RNC.");
+      handleFirestoreError(err, OperationType.DELETE, 'rncReports');
+      throw err;
     }
   };
 
@@ -4458,6 +4520,27 @@ const generatePDF = (order: any) => {
               </button>
             )}
 
+            {isTabAllowed('rnc') && (
+              <button
+                onClick={() => { setActiveTab('rnc'); window.location.hash = 'rnc'; }}
+                className={cn(
+                  "sidebar-item w-full group",
+                  activeTab === 'rnc' ? "sidebar-item-active" : "sidebar-item-inactive"
+                )}
+              >
+                <div className={cn("p-2 rounded-xl transition-all duration-300", activeTab === 'rnc' ? "bg-rose-600 text-white" : "bg-slate-50 dark:bg-slate-800 group-hover:bg-rose-50 dark:group-hover:bg-rose-900/30 group-hover:text-rose-600 dark:group-hover:text-rose-400")}>
+                  <FileWarning className="w-4 h-4" />
+                </div>
+                <span>Não Conformidades</span>
+                {rncReports.filter(r => r.status === 'aberta' || r.status === 'em_reparo').length > 0 && (
+                  <span className="ml-auto px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/20 text-rose-600 dark:text-rose-400">
+                    {rncReports.filter(r => r.status === 'aberta' || r.status === 'em_reparo').length}
+                  </span>
+                )}
+                {activeTab === 'rnc' && <motion.div layoutId="active-pill" className="absolute right-4 w-1.5 h-1.5 bg-rose-600 rounded-full" />}
+              </button>
+            )}
+
             {isTabAllowed('clients') && (
               <button
                 onClick={() => { setActiveTab('clients'); window.location.hash = 'clients'; }}
@@ -4671,6 +4754,7 @@ const generatePDF = (order: any) => {
                  activeTab === 'decontamination' ? 'Descontaminação' :
                  activeTab === 'checklists' ? 'Checklists Operacionais' :
                  activeTab === 'stock' ? 'Controle de Estoque & Materiais' :
+                 activeTab === 'rnc' ? 'Relatórios de Não Conformidade (RNC)' :
                  activeTab === 'clients' ? 'Gestão de Clientes' : 
                  activeTab === 'equipments' ? 'Gestão de Equipamentos' :
                  activeTab === 'approvals' ? 'Aprovações Pendentes' :
@@ -4691,6 +4775,7 @@ const generatePDF = (order: any) => {
                     activeTab === 'decontamination' ? 'Controle de lavagem e descontaminação' :
                     activeTab === 'checklists' ? 'Inspeções técnicas e laudos normativos' :
                     activeTab === 'stock' ? 'Gestão de materiais, requisições por setor e kardex' :
+                    activeTab === 'rnc' ? 'Emissão e controle financeiro de RNCs (Padrão OEG-XXX-26)' :
                     activeTab === 'clients' ? 'Base de parceiros' :
                     activeTab === 'equipments' ? 'Ativos registrados' :
                     activeTab === 'approvals' ? 'Solicitações e autorizações' :
@@ -5416,7 +5501,7 @@ const generatePDF = (order: any) => {
                   }}
                   logoUrl={logoUrl}
                 />
-              ) : activeTab === 'stock' ? (
+              ) : activeTab === 'stock' && isTabAllowed('stock') ? (
                 <StockManagement
                   stockItems={stockItems}
                   stockMovements={stockMovements}
@@ -5435,6 +5520,20 @@ const generatePDF = (order: any) => {
                   onConfirmAdjustment={handleConfirmAdjustment}
                   onReversalMovement={handleReversalMovement}
                   onSeedDemoStock={handleSeedDemoStock}
+                />
+              ) : activeTab === 'rnc' && isTabAllowed('rnc') ? (
+                <RNCManagement
+                  reports={rncReports}
+                  fleetEquipments={fleetEquipment}
+                  clients={clients}
+                  userRole={effectiveRole}
+                  currentUserId={user?.uid || ''}
+                  currentUserName={currentUserName}
+                  canDelete={canDelete}
+                  logoUrl={logoUrl}
+                  onSaveReport={handleSaveRNC}
+                  onDeleteReport={handleDeleteRNC}
+                  onRequestDelete={handleOpenDeleteModal}
                 />
               ) : activeTab === 'orders' ? (
                 <div className="space-y-6">

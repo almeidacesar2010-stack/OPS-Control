@@ -101,7 +101,7 @@ import {
   DECON_MIN_DATE_OBJ,
   isOpOnOrAfterMinDate
 } from '../utils/decontaminationUtils';
-import { UserRole } from '../types';
+import { UserRole, normalizeUserRole } from '../types';
 import { DecontaminationModal } from './DecontaminationModal';
 import { TankHistoryModal } from './TankHistoryModal';
 import { DecontaminationCertificateModal } from './DecontaminationCertificateModal';
@@ -172,7 +172,9 @@ export function DecontaminationManagement({
     return (rawOperations || []).filter(op => isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ));
   }, [rawOperations]);
 
-  const canDelete = userRole === 'admin' || userRole === 'moderator';
+  const normalizedRole = normalizeUserRole(userRole);
+  const canDelete = normalizedRole === 'admin' || normalizedRole === 'moderator';
+  const canApprove = normalizedRole === 'admin' || normalizedRole === 'moderator';
   // Modal states
   const [isOpModalOpen, setIsOpModalOpen] = useState(false);
   const [editingOp, setEditingOp] = useState<DecontaminationOperation | null>(null);
@@ -239,7 +241,8 @@ export function DecontaminationManagement({
       const { id, ...rawCertData } = cert;
       const certData = cleanForFirestore(rawCertData);
       
-      if (cert.approvalStatus === 'pending_approval') {
+      if (!canApprove || cert.approvalStatus === 'pending_approval') {
+        certData.approvalStatus = 'pending_approval';
         certData.approvedByName = null;
         certData.approvedById = null;
         certData.approvedDate = null;
@@ -248,6 +251,7 @@ export function DecontaminationManagement({
         certData.approvedBy = null;
         certData.approvedByJobTitle = null;
         certData.approvedBySignatureUrl = null;
+        certData.pdfDataUri = null;
       }
 
       if (id && !id.startsWith('cert_')) {
@@ -271,6 +275,9 @@ export function DecontaminationManagement({
   };
 
   const handleDeleteCertificate = async (id: string) => {
+    if (!canDelete) {
+      throw new Error('Apenas Administradores e Moderadores podem excluir certificados.');
+    }
     try {
       await deleteDoc(doc(db, 'decontaminationCertificates', id));
       setCertificates(prev => prev.filter(c => c.id !== id));
@@ -281,6 +288,9 @@ export function DecontaminationManagement({
   };
 
   const handleApproveCertificate = async (certId: string, approverName: string, approverId: string) => {
+    if (!canApprove) {
+      throw new Error('Apenas Administradores e Moderadores podem aprovar certificados.');
+    }
     try {
       const now = new Date();
       const approvedDate = format(now, 'yyyy-MM-dd');
@@ -952,7 +962,7 @@ export function DecontaminationManagement({
                 })}
               </div>
               <span className="text-[11px] font-bold text-slate-400 dark:text-slate-500 hidden xl:inline">
-                · A partir de 03/08/2026
+                {filterPeriod === 'days' ? '· Últimos 15 dias' : '· A partir de 03/08/2026'}
               </span>
             </div>
           </div>
@@ -1098,9 +1108,6 @@ export function DecontaminationManagement({
                   {performanceData.granularityLabel}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
-                Média móvel dos últimos 5 dias úteis
-              </p>
             </div>
 
             {/* Badge de identificação da linha do gráfico */}
@@ -1321,7 +1328,7 @@ export function DecontaminationManagement({
                   <thead>
                     <tr className="bg-slate-100 dark:bg-slate-800/80 text-slate-500 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                       <th className="p-3.5">Cliente</th>
-                      <th className="p-3.5 text-center">Operações Registradas</th>
+                      <th className="p-3.5 text-center">Operações Finalizadas</th>
                       <th className="p-3.5 text-center">Tanques Descontaminados</th>
                       <th className="p-3.5 text-center">Tempo Médio de Descontaminação</th>
                     </tr>
@@ -1368,8 +1375,8 @@ export function DecontaminationManagement({
                       <span className="text-xs font-black uppercase text-slate-900 dark:text-white tracking-wider">
                         {modelTag}
                       </span>
-                      <span className="px-2.5 py-1 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-lg text-[10px] font-black">
-                        {info.totalReceived} ops
+                      <span className="px-2.5 py-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 rounded-lg text-[10px] font-black">
+                        {info.completedCount} finalizados
                       </span>
                     </div>
 
@@ -1394,7 +1401,7 @@ export function DecontaminationManagement({
                 <thead>
                   <tr className="bg-slate-100 dark:bg-slate-800/80 text-slate-500 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                     <th className="p-3.5">Modelo</th>
-                    <th className="p-3.5 text-center">Operações Registradas</th>
+                    <th className="p-3.5 text-center">Operações Finalizadas</th>
                     <th className="p-3.5 text-center">Tanques Descontaminados</th>
                     <th className="p-3.5 text-center">Tempo Médio de Descontaminação</th>
                   </tr>
@@ -1904,17 +1911,7 @@ export function DecontaminationManagement({
 
                           {canDelete && (
                             <button
-                              onClick={() => {
-                                if (userRole === 'admin' && onRequestDelete) {
-                                  onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
-                                } else if (userRole === 'moderator') {
-                                  onDeleteOperation(op.id);
-                                } else if (onRequestDelete) {
-                                  onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
-                                } else {
-                                  onDeleteOperation(op.id);
-                                }
-                              }}
+                              onClick={() => onDeleteOperation(op.id)}
                               className="p-2 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                               title="Excluir Operação"
                             >

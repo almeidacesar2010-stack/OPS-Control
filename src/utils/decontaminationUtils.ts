@@ -279,7 +279,20 @@ export function isOperationInPeriod(
   // Considerar apenas a partir de 03/08/2026 em diante
   if (!isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ)) return false;
 
-  if (period === 'all' || period === 'days' || period === 'weeks') return true;
+  if (period === 'all' || period === 'weeks') return true;
+  if (period === 'days') {
+    const opDateStr = op.status === 'completed'
+      ? (op.endDate || op.startDate || op.arrivalDate)
+      : (op.arrivalDate || op.startDate || op.endDate);
+    if (!opDateStr) return false;
+    const opDate = parseDateStringToDate(opDateStr);
+    if (!opDate) return false;
+    const ref = startOfDay(referenceDate);
+    const start = subDays(ref, 14);
+    const end = endOfDay(ref);
+    return isWithinInterval(opDate, { start, end });
+  }
+
   const opDateStr = op.arrivalDate || op.startDate || op.endDate;
   if (!opDateStr) return false;
 
@@ -381,7 +394,49 @@ export function getDeconPeriodBounds(
 ): { current: PeriodInterval; previous: PeriodInterval | null } {
   const ref = startOfDay(referenceDate);
 
-  if (period === 'all' || period === 'days' || period === 'weeks') {
+  if (period === 'days') {
+    let latestDate: Date | null = null;
+    if (allOperations && allOperations.length > 0) {
+      const validOps = allOperations.filter(op => isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ));
+      const completed = validOps.filter(op => op.status === 'completed');
+      const targetList = completed.length > 0 ? completed : validOps;
+      targetList.forEach(op => {
+        const d = op.status === 'completed'
+          ? getOpCompletionDate(op)
+          : parseDateStringToDate(op.startDate || op.arrivalDate || op.endDate);
+        if (d && d.getTime() >= DECON_MIN_DATE_OBJ.getTime()) {
+          if (!latestDate || d.getTime() > latestDate.getTime()) latestDate = d;
+        }
+      });
+    }
+
+    let targetEnd = ref;
+    if (latestDate) {
+      if (latestDate.getTime() > ref.getTime() || differenceInCalendarDays(ref, latestDate) > 15) {
+        targetEnd = startOfDay(latestDate);
+      }
+    }
+
+    let targetStart = subDays(targetEnd, 14);
+    if (targetStart.getTime() < DECON_MIN_DATE_OBJ.getTime()) {
+      targetStart = DECON_MIN_DATE_OBJ;
+    }
+
+    return {
+      current: {
+        start: targetStart,
+        end: endOfDay(targetEnd),
+        label: `Últimos 15 dias (${format(targetStart, 'dd/MM')} a ${format(targetEnd, 'dd/MM/yyyy')})`
+      },
+      previous: {
+        start: subDays(targetStart, 15),
+        end: endOfDay(subDays(targetStart, 1)),
+        label: '15 dias anteriores'
+      }
+    };
+  }
+
+  if (period === 'all' || period === 'weeks') {
     let earliestDate: Date | null = null;
     let latestDate: Date | null = null;
 
@@ -416,10 +471,7 @@ export function getDeconPeriodBounds(
       };
     }
 
-    let defaultLabel = 'Histórico Geral';
-    if (period === 'days') defaultLabel = 'Dia a Dia';
-    if (period === 'weeks') defaultLabel = 'Semana a Semana';
-    if (period === 'all') defaultLabel = 'Todo o Período';
+    let defaultLabel = period === 'weeks' ? 'Semana a Semana' : 'Todo o Período';
 
     return {
       current: {
@@ -748,7 +800,7 @@ export function getRhythmComparableBuckets(
     return [];
   }
 
-  const scopedOps = (period === 'all' || period === 'days' || period === 'weeks')
+  const scopedOps = (period === 'all' || period === 'weeks')
     ? completedOps
     : completedOps.filter(op => isOpFinalizedInDateRange(op, currentInterval.start, currentInterval.end));
 
@@ -850,7 +902,7 @@ export function getProductivityComparableBuckets(
     return [];
   }
 
-  const scopedOps = (period === 'all' || period === 'days' || period === 'weeks')
+  const scopedOps = (period === 'all' || period === 'weeks')
     ? completedOps
     : completedOps.filter(op => isOpFinalizedInDateRange(op, currentInterval.start, currentInterval.end));
 
@@ -1172,7 +1224,7 @@ export function generateProductivityDashboardData(
   // 2. PICO DE PRODUÇÃO & 3. DIAS PRODUTIVOS
   // Agrupa operações concluídas pela data real de conclusão
   const dailyMap = new Map<string, number>();
-  const scopedOps = (period === 'all' || period === 'days' || period === 'weeks')
+  const scopedOps = (period === 'all' || period === 'weeks')
     ? allOperations.filter(op => op.status === 'completed' && isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ))
     : allOperations.filter(op => isOpFinalizedInDateRange(op, bounds.current.start, bounds.current.end));
 
@@ -1290,8 +1342,29 @@ export function generatePerformanceDashboardData(
 
   if (period === 'days') {
     granularityType = 'daily';
-    granularityLabel = 'Visualização diária';
-    scopedOps = completedOps;
+    granularityLabel = 'Últimos 15 dias (Diário)';
+
+    // Determina a data mais recente com operação concluída
+    let latestCompletedDate: Date | null = null;
+    completedOps.forEach(op => {
+      const d = getOpCompletionDate(op);
+      if (d && (!latestCompletedDate || d.getTime() > latestCompletedDate.getTime())) {
+        latestCompletedDate = d;
+      }
+    });
+
+    let targetEndDate = ref;
+    if (latestCompletedDate) {
+      if (latestCompletedDate.getTime() > ref.getTime() || differenceInCalendarDays(ref, latestCompletedDate) > 15) {
+        targetEndDate = startOfDay(latestCompletedDate);
+      }
+    }
+
+    const targetStartDate = subDays(targetEndDate, 14); // 15 dias corridos
+    filterRangeStart = targetStartDate.getTime() < DECON_MIN_DATE_OBJ.getTime() ? DECON_MIN_DATE_OBJ : targetStartDate;
+    filterRangeEnd = endOfDay(targetEndDate);
+
+    scopedOps = completedOps.filter(op => isOpFinalizedInDateRange(op, filterRangeStart!, filterRangeEnd!));
   } else if (period === 'weeks') {
     granularityType = 'weekly';
     granularityLabel = 'Visualização semanal';
@@ -1680,25 +1753,31 @@ export function generatePerformanceDashboardData(
 
 /**
  * Indicators grouped by Client
+ * Considera apenas tanques que entraram na linha e tiveram a operação finalizada
  */
 export function calculateClientIndicators(operations: DecontaminationOperation[]) {
+  // Apenas tanques que entraram na linha e tiveram a operação finalizada
+  const completedOpsOnly = operations.filter(
+    op => op.status === 'completed' && isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ)
+  );
+
   const clientMap = new Map<string, DecontaminationOperation[]>();
 
-  operations.forEach(op => {
+  completedOpsOnly.forEach(op => {
     const clientName = op.client?.trim() || 'Não Informado';
     if (!clientMap.has(clientName)) clientMap.set(clientName, []);
     clientMap.get(clientName)!.push(op);
   });
 
   const results = Array.from(clientMap.entries()).map(([client, ops]) => {
-    const completedOps = ops.filter(o => o.status === 'completed');
+    const completedOps = ops;
     const waitTimes = ops.map(getWaitTimeHours);
     const deconTimes = completedOps.map(getDeconTimeHours);
     const leadTimes = completedOps.map(getLeadTimeHours);
 
     return {
       client,
-      totalReceived: ops.length,
+      totalReceived: completedOps.length,
       completedCount: completedOps.length,
       avgWaitTime: computeAverage(waitTimes),
       avgDeconTime: computeAverage(deconTimes),
@@ -1706,30 +1785,36 @@ export function calculateClientIndicators(operations: DecontaminationOperation[]
     };
   });
 
-  return results.sort((a, b) => b.totalReceived - a.totalReceived);
+  return results.sort((a, b) => b.completedCount - a.completedCount || b.totalReceived - a.totalReceived);
 }
 
 /**
  * Indicators grouped by Tank Model
+ * Considera apenas tanques que entraram na linha e tiveram a operação finalizada
  */
 export function calculateModelIndicators(operations: DecontaminationOperation[]) {
+  // Apenas tanques que entraram na linha e tiveram a operação finalizada
+  const completedOpsOnly = operations.filter(
+    op => op.status === 'completed' && isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ)
+  );
+
   const modelMap = new Map<string, DecontaminationOperation[]>();
 
-  operations.forEach(op => {
+  completedOpsOnly.forEach(op => {
     const modelName = op.model?.trim().toUpperCase() || 'OUTROS';
     if (!modelMap.has(modelName)) modelMap.set(modelName, []);
     modelMap.get(modelName)!.push(op);
   });
 
   const results = Array.from(modelMap.entries()).map(([model, ops]) => {
-    const completedOps = ops.filter(o => o.status === 'completed');
+    const completedOps = ops;
     const waitTimes = ops.map(getWaitTimeHours);
     const deconTimes = completedOps.map(getDeconTimeHours);
     const leadTimes = completedOps.map(getLeadTimeHours);
 
     return {
       model,
-      totalReceived: ops.length,
+      totalReceived: completedOps.length,
       completedCount: completedOps.length,
       avgWaitTime: computeAverage(waitTimes),
       avgDeconTime: computeAverage(deconTimes),
@@ -1737,15 +1822,21 @@ export function calculateModelIndicators(operations: DecontaminationOperation[])
     };
   });
 
-  return results.sort((a, b) => b.totalReceived - a.totalReceived);
+  return results.sort((a, b) => b.completedCount - a.completedCount || b.totalReceived - a.totalReceived);
 }
 
 /**
  * Contamination Indicators
+ * Considera apenas tanques que entraram na linha e tiveram a operação finalizada
  */
 export function calculateContaminationIndicators(operations: DecontaminationOperation[]) {
-  const contaminatedOps = operations.filter(o => o.hasContamination === true);
-  const nonContaminatedOps = operations.filter(o => o.hasContamination !== true);
+  // Apenas tanques que entraram na linha e tiveram a operação finalizada
+  const completedOpsOnly = operations.filter(
+    op => op.status === 'completed' && isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ)
+  );
+
+  const contaminatedOps = completedOpsOnly.filter(o => o.hasContamination === true);
+  const nonContaminatedOps = completedOpsOnly.filter(o => o.hasContamination !== true);
 
   const clientCounts = new Map<string, number>();
   contaminatedOps.forEach(op => {

@@ -52,13 +52,17 @@ service cloud.firestore {
     match /decontaminationOperations/{opId} {
       allow read: if isAuthenticated();
       allow create, update: if isAuthenticated();
-      allow delete: if isAuthenticated() && isModerator();
+      allow delete: if isAuthenticated() && isAdmin();
     }
 
     match /decontaminationCertificates/{certId} {
       allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated();
-      allow delete: if isAuthenticated();
+      allow create, update: if isAuthenticated() && (
+        isAdmin() ||
+        !('approvalStatus' in request.resource.data) ||
+        request.resource.data.approvalStatus != 'approved'
+      );
+      allow delete: if isAuthenticated() && isAdmin();
     }
 
     match /serviceOrders/{osId} {
@@ -118,6 +122,16 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       allow create, update: if isAuthenticated();
       allow delete: if isAuthenticated() && isModerator();
+    }
+
+    match /rncReports/{reportId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated();
+      allow delete: if isAuthenticated() && (
+        isModerator() || 
+        isAdmin() || 
+        (resource.data.userId != null && resource.data.userId == request.auth.uid)
+      );
     }
   }
 }

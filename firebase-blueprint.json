@@ -343,6 +343,32 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["type", "itemId", "itemSku", "quantity", "unit", "previousStock", "newStock", "date", "reason", "userId"]
+    },
+    "nonConformanceReport": {
+      "title": "Non-Conformance Report (RNC)",
+      "description": "Represents a non-conformance report with equipment damage, client info and financial costs.",
+      "type": "object",
+      "properties": {
+        "reportNumber": { "type": "string", "description": "Formato estrito OEG-[numero]-26" },
+        "damageDescription": { "type": "string" },
+        "equipmentModel": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "client": { "type": "string" },
+        "status": { "type": "string", "enum": ["aberta", "em_analise", "em_reparo", "aguardando_aprovacao", "encerrada", "cancelada"] },
+        "openDate": { "type": "string" },
+        "closeDate": { "type": "string" },
+        "supplierCost": { "type": "number" },
+        "clientCost": { "type": "number" },
+        "rootCause": { "type": "string" },
+        "correctiveAction": { "type": "string" },
+        "responsible": { "type": "string" },
+        "notes": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportNumber", "damageDescription", "equipmentModel", "serialNumber", "client", "status", "openDate", "supplierCost", "clientCost"]
     }
   },
   "firestore": {
@@ -381,6 +407,10 @@
     "/stockMovements/{movementId}": {
       "schema": "stockMovement",
       "description": "Collection of stock movements and kardex ledger."
+    },
+    "/rncReports/{reportId}": {
+      "schema": "nonConformanceReport",
+      "description": "Collection of non-conformance reports (RNCs) in format OEG-XXX-26."
     }
   }
 }

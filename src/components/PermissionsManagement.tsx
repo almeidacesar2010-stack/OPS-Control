@@ -42,7 +42,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { collection, addDoc, updateDoc, deleteDoc, doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
-import { AppUser, UserRole, ModuleVisibilityConfig } from '../types';
+import { AppUser, UserRole, ModuleVisibilityConfig, DEFAULT_MODULE_VISIBILITY, normalizeModuleVisibility } from '../types';
 import { hashPassword, getUsernameInternalEmail } from '../utils/authUtils';
 import { optimizeSignatureImage } from '../utils/userSignatureHelper';
 
@@ -98,6 +98,12 @@ const MODULE_DEFINITIONS: { key: keyof ModuleVisibilityConfig; name: string; des
     icon: <Package className="w-4 h-4 text-amber-500" />
   },
   {
+    key: 'rnc',
+    name: 'Relatórios de Não Conformidade (RNC)',
+    description: 'Emissão, controle de danos, encerramentos e análise financeira de custos',
+    icon: <AlertCircle className="w-4 h-4 text-rose-500" />
+  },
+  {
     key: 'clients',
     name: 'Gestão de Clientes',
     description: 'Cadastro e consulta de clientes parceiros',
@@ -125,14 +131,14 @@ export function PermissionsManagement({
   currentUserRole
 }: PermissionsManagementProps) {
   const [activeTab, setActiveTab] = useState<'users' | 'new_user' | 'visibility'>('users');
-  const [localConfig, setLocalConfig] = useState<ModuleVisibilityConfig>(moduleVisibility);
+  const [localConfig, setLocalConfig] = useState<ModuleVisibilityConfig>(() => normalizeModuleVisibility(moduleVisibility));
   const [isSavingVisibility, setIsSavingVisibility] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   // Sync state if prop changes
   useEffect(() => {
-    setLocalConfig(moduleVisibility);
+    setLocalConfig(normalizeModuleVisibility(moduleVisibility));
   }, [moduleVisibility]);
 
   // User edit state
@@ -509,23 +515,42 @@ export function PermissionsManagement({
     }
   };
 
-  const handleToggleModule = (moduleKey: keyof ModuleVisibilityConfig, role: 'moderator' | 'admin' | 'user') => {
+  const handleToggleModule = async (moduleKey: keyof ModuleVisibilityConfig, role: 'moderator' | 'admin' | 'user') => {
     if (role === 'moderator') return;
 
-    setLocalConfig(prev => ({
-      ...prev,
+    const currentModule = localConfig[moduleKey] || DEFAULT_MODULE_VISIBILITY[moduleKey];
+    const nextConfig = normalizeModuleVisibility({
+      ...localConfig,
       [moduleKey]: {
-        ...prev[moduleKey],
-        [role]: !prev[moduleKey][role]
+        ...currentModule,
+        moderator: true,
+        [role]: !currentModule[role]
       }
-    }));
+    });
+
+    setLocalConfig(nextConfig);
+    setIsSavingVisibility(true);
+    setSaveError(null);
+    try {
+      await onUpdateModuleVisibility(nextConfig);
+      setSaveSuccess('Permissões atualizadas e salvas automaticamente!');
+      setTimeout(() => setSaveSuccess(null), 3000);
+    } catch (err: any) {
+      console.error('Error updating module visibility on toggle:', err);
+      setLocalConfig(normalizeModuleVisibility(moduleVisibility));
+      setSaveError(err?.message || 'Erro ao salvar alterações de visibilidade.');
+    } finally {
+      setIsSavingVisibility(false);
+    }
   };
 
   const handleSaveVisibility = async () => {
     setIsSavingVisibility(true);
     setSaveError(null);
     try {
-      await onUpdateModuleVisibility(localConfig);
+      const normalized = normalizeModuleVisibility(localConfig);
+      setLocalConfig(normalized);
+      await onUpdateModuleVisibility(normalized);
       setSaveSuccess('Configurações de visibilidade dos módulos salvas com sucesso!');
       setTimeout(() => setSaveSuccess(null), 4000);
     } catch (err: any) {
@@ -1102,7 +1127,7 @@ export function PermissionsManagement({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                 {MODULE_DEFINITIONS.map(mod => {
-                  const cfg = localConfig[mod.key] || { moderator: true, admin: true, user: true };
+                  const cfg = localConfig[mod.key] || DEFAULT_MODULE_VISIBILITY[mod.key];
 
                   return (
                     <tr key={mod.key} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">

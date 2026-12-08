@@ -57,11 +57,7 @@ service cloud.firestore {
 
     match /decontaminationCertificates/{certId} {
       allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated() && (
-        isAdmin() ||
-        !('approvalStatus' in request.resource.data) ||
-        request.resource.data.approvalStatus != 'approved'
-      );
+      allow create, update: if isAuthenticated();
       allow delete: if isAuthenticated() && isAdmin();
     }
 

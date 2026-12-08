@@ -49,7 +49,6 @@ import {
   getSignatureBase64
 } from '../utils/generateDecontaminationCertificatePDF';
 import { fetchUserProfileSignature } from '../utils/userSignatureHelper';
-import { normalizeUserRole } from '../types';
 
 const DEFAULT_GENERAL_NOTES = 
   "Inspeção Visual realizada nas partes internas e externas do tanque, acessórios de funcionamento e plaquetas de identificação.\n\n" +
@@ -95,9 +94,7 @@ export function DecontaminationCertificateModal({
 
   const isEditing = Boolean(editingCertificate);
 
-  const rawRoleLower = (userRole || 'user').toLowerCase().trim();
-  const normalizedRole = normalizeUserRole(userRole);
-  const canDirectApprove = normalizedRole === 'moderator' || normalizedRole === 'admin' || rawRoleLower === 'superadmin';
+  const canDirectApprove = userRole === 'moderator' || userRole === 'admin';
 
   // Resolved user signature state with automatic Firestore fallback from user profile
   const [resolvedSignatureUrl, setResolvedSignatureUrl] = useState<string | undefined>(currentUserSignatureUrl);
@@ -374,6 +371,11 @@ export function DecontaminationCertificateModal({
       return;
     }
 
+    if (mode === 'direct_approval' && !canDirectApprove) {
+      setFormError("Apenas Administradores e Moderadores podem aprovar certificados diretamente.");
+      return;
+    }
+
     setIsGenerating(true);
     try {
       const now = new Date();
@@ -381,8 +383,7 @@ export function DecontaminationCertificateModal({
       const currentIsoTime = format(now, 'HH:mm');
       const nowTimestamp = now.toISOString();
 
-      const effectiveMode = canDirectApprove ? mode : 'request_approval';
-      const isDirectApproved = effectiveMode === 'direct_approval';
+      const isDirectApproved = canDirectApprove && mode === 'direct_approval';
 
       // 1. Resolve signature & job title from user profile with robust multi-strategy lookup
       let sigToUse = resolvedSignatureUrl || currentUserSignatureUrl;
@@ -485,18 +486,15 @@ export function DecontaminationCertificateModal({
           sigBase64
         );
 
-        // Save PDF dataURI directly in document for instantaneous preview and audit binding
-        const pdfDataUri = doc.output('datauristring');
         const fileName = getCertificatePdfFileName(certObject);
 
         const completeCert: DecontaminationCertificate = {
           ...certObject,
           tankCount: finalTanks.length,
-          pdfDataUri,
           pdfFileName: fileName
         };
 
-        // 1. Save to Firebase History
+        // 1. Save to Firebase History (without storing large base64 PDF blobs)
         await onSaveCertificate(completeCert);
 
         // 2. Download the generated PDF locally with exact standard filename
@@ -517,8 +515,7 @@ export function DecontaminationCertificateModal({
         const pendingCert: DecontaminationCertificate = {
           ...certObject,
           tankCount: finalTanks.length,
-          approvalStatus: 'pending_approval',
-          pdfDataUri: undefined // Clear old approved PDF cache
+          approvalStatus: 'pending_approval'
         };
 
         // Save to Firebase History
@@ -574,22 +571,10 @@ export function DecontaminationCertificateModal({
 
         {/* Informative Banner when in Edit Mode */}
         {isEditing && (
-          <div className={`${canDirectApprove ? 'bg-blue-500/10 border-blue-500/20 text-blue-700 dark:text-blue-300' : 'bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-300'} border-b px-6 py-3 flex items-center gap-3`}>
-            {canDirectApprove ? (
-              <ShieldCheck className="w-5 h-5 shrink-0 text-blue-600 dark:text-blue-400" />
-            ) : (
-              <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />
-            )}
+          <div className="bg-amber-500/10 border-b border-amber-500/20 px-6 py-3 flex items-center gap-3 text-amber-700 dark:text-amber-300">
+            <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />
             <p className="text-xs font-bold leading-tight">
-              {canDirectApprove ? (
-                <>
-                  <strong>Edição Direta Autorizada:</strong> Como Administrador/Moderador, você pode editar e salvar/aprovar o certificado <strong>{reportNumberData.reportNumber}</strong> diretamente sem autorização do moderador. O histórico de edição ficará registrado para auditoria.
-                </>
-              ) : (
-                <>
-                  <strong>Controle de Aprovação:</strong> Ao salvar as alterações no certificado <strong>{reportNumberData.reportNumber}</strong>, o status retornará automaticamente para <strong>"Pendente de Aprovação"</strong> e exigirá nova aprovação técnica. O histórico de quem editou ficará registrado para auditoria.
-                </>
-              )}
+              <strong>Controle de Aprovação:</strong> Ao salvar as alterações no certificado <strong>{reportNumberData.reportNumber}</strong>, o status retornará automaticamente para <strong>"Pendente de Aprovação"</strong> e exigirá nova aprovação técnica. O histórico de quem editou ficará registrado para auditoria.
             </p>
           </div>
         )}
@@ -718,10 +703,8 @@ export function DecontaminationCertificateModal({
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {resolvedSignatureUrl || currentUserSignatureUrl
-                          ? (canDirectApprove
-                              ? `A assinatura do seu perfil e o cargo (${resolvedJobTitle || currentUserJobTitle || 'Aprovador'}) serão inseridos automaticamente no PDF ao aprovar.`
-                              : `Sua assinatura técnica será vinculada como emissor; a aprovação final será realizada por um Administrador ou Moderador.`)
-                          : 'A assinatura vinculada no seu perfil ("Configurações > Seu Perfil") é aplicada automaticamente na emissão/aprovação.'}
+                          ? `A assinatura do seu perfil e o cargo (${resolvedJobTitle || currentUserJobTitle || 'Aprovador'}) serão inseridos automaticamente no PDF ao aprovar.`
+                          : 'A assinatura vinculada no seu perfil ("Configurações > Seu Perfil") é aplicada automaticamente na aprovação.'}
                       </p>
                     </div>
                   </div>
@@ -1045,28 +1028,24 @@ export function DecontaminationCertificateModal({
           </button>
 
           <div className="flex flex-col sm:flex-row items-center gap-3 w-full sm:w-auto">
-            {/* Action 1: Salvar Alterações como Pendente (Default for non-approvers, optional for Admin/Moderator) */}
+            {/* Action 1: Salvar Alterações e Solicitar Aprovação (Default workflow) */}
             <button
               type="button"
               onClick={() => handleProcessCertificate('request_approval')}
               disabled={isGenerating}
-              className={`w-full sm:w-auto px-6 py-3.5 font-black text-xs uppercase tracking-widest rounded-2xl active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer ${
-                canDirectApprove
-                  ? 'bg-slate-200 dark:bg-slate-800 hover:bg-amber-600 hover:text-white text-slate-700 dark:text-slate-200'
-                  : 'bg-amber-600 hover:bg-amber-700 text-white shadow-lg shadow-amber-500/20'
-              }`}
+              className="w-full sm:w-auto px-6 py-3.5 bg-amber-600 hover:bg-amber-700 text-white font-black text-xs uppercase tracking-widest rounded-2xl shadow-lg shadow-amber-500/20 active:scale-95 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               {isEditing ? <Edit3 className="w-4 h-4" /> : <Send className="w-4 h-4" />}
               <span>
                 {isGenerating 
                   ? 'Processando...' 
                   : isEditing 
-                  ? (canDirectApprove ? 'Salvar como Pendente' : 'Salvar Alterações (Pendente Aprovação)')
-                  : (canDirectApprove ? 'Salvar como Pendente' : 'Solicitar Aprovação')}
+                  ? 'Salvar Alterações (Pendente Aprovação)' 
+                  : 'Solicitar Aprovação'}
               </span>
             </button>
 
-            {/* Action 2: Direct Approval Button (Admin / Moderator) */}
+            {/* Action 2: Direct Approval Button (If user is Admin / Moderator) */}
             {canDirectApprove && (
               <button
                 type="button"
@@ -1079,7 +1058,7 @@ export function DecontaminationCertificateModal({
                   {isGenerating 
                     ? 'Processando...' 
                     : isEditing 
-                    ? 'Salvar Alterações e Aprovar' 
+                    ? 'Salvar e Aprovar Diretamente' 
                     : 'Emitir e Aprovar'}
                 </span>
               </button>
@@ -1109,15 +1088,7 @@ export function DecontaminationCertificateModal({
                 </>
               ) : (
                 <>
-                  {successInfo.isEdit ? (
-                    <>
-                      O Certificado <strong>{successInfo.reportNumber}</strong> foi atualizado e aguarda <strong>Nova Aprovação Técnica</strong> no Histórico. O PDF oficial aprovado estará disponível após a aprovação.
-                    </>
-                  ) : (
-                    <>
-                      O Certificado <strong>{successInfo.reportNumber}</strong> foi emitido com sucesso e enviado para aprovação de um <strong>Administrador ou Moderador</strong> no Histórico.
-                    </>
-                  )}
+                  O Certificado <strong>{successInfo.reportNumber}</strong> foi atualizado e aguarda <strong>Nova Aprovação Técnica</strong> no Histórico. O PDF oficial estará disponível após a aprovação.
                 </>
               )}
             </p>

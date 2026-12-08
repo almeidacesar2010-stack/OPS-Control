@@ -36,7 +36,6 @@ import {
   getSignatureBase64 
 } from '../utils/generateDecontaminationCertificatePDF';
 import { fetchUserProfileSignature } from '../utils/userSignatureHelper';
-import { normalizeUserRole } from '../types';
 
 interface DecontaminationCertificateHistoryModalProps {
   isOpen: boolean;
@@ -106,10 +105,8 @@ export function DecontaminationCertificateHistoryModal({
 
   if (!isOpen) return null;
 
-  const rawRoleLower = (userRole || 'user').toLowerCase().trim();
-  const normalizedRole = normalizeUserRole(userRole);
-  const isModerator = normalizedRole === 'moderator' || rawRoleLower === 'superadmin';
-  const isAdmin = normalizedRole === 'admin';
+  const isModerator = userRole === 'moderator';
+  const isAdmin = userRole === 'admin' || userRole === 'superadmin';
   const canApprove = isAdmin || isModerator;
   const canDelete = isAdmin || isModerator;
 
@@ -142,7 +139,7 @@ export function DecontaminationCertificateHistoryModal({
     try {
       const logoBase64 = await getLogoBase64(logoUrl);
       const isApproved = cert.approvalStatus === 'approved' || (!cert.approvalStatus && Boolean(cert.approvedByName && cert.approvedDate));
-      let signatureToUse: string | undefined = isApproved
+      let signatureToUse = isApproved
         ? (cert.approvedBySignatureUrl || (cert.approvedById === currentUserId ? currentUserSignatureUrl : undefined))
         : undefined;
 
@@ -168,12 +165,12 @@ export function DecontaminationCertificateHistoryModal({
         }
       }
 
-      if (!signatureToUse && cert.issuerId === currentUserId && currentUserSignatureUrl) {
+      if (isApproved && !signatureToUse && currentUserSignatureUrl) {
         signatureToUse = currentUserSignatureUrl;
       }
 
       const sigBase64 = await getSignatureBase64(signatureToUse);
-      const certToRender: DecontaminationCertificate = {
+      const certToRender = {
         ...cert,
         approvedBySignatureUrl: isApproved ? (sigBase64 || signatureToUse || cert.approvedBySignatureUrl) : undefined,
         issuerSignatureUrl: sigBase64 || signatureToUse || cert.issuerSignatureUrl
@@ -198,7 +195,7 @@ export function DecontaminationCertificateHistoryModal({
     try {
       const logoBase64 = await getLogoBase64(logoUrl);
       const isApproved = cert.approvalStatus === 'approved' || (!cert.approvalStatus && Boolean(cert.approvedByName && cert.approvedDate));
-      let signatureToUse: string | undefined = isApproved
+      let signatureToUse = isApproved
         ? (cert.approvedBySignatureUrl || (cert.approvedById === currentUserId ? currentUserSignatureUrl : undefined))
         : undefined;
 
@@ -224,12 +221,12 @@ export function DecontaminationCertificateHistoryModal({
         }
       }
 
-      if (!signatureToUse && cert.issuerId === currentUserId && currentUserSignatureUrl) {
+      if (isApproved && !signatureToUse && currentUserSignatureUrl) {
         signatureToUse = currentUserSignatureUrl;
       }
 
       const sigBase64 = await getSignatureBase64(signatureToUse);
-      const certToRender: DecontaminationCertificate = {
+      const certToRender = {
         ...cert,
         approvedBySignatureUrl: isApproved ? (sigBase64 || signatureToUse || cert.approvedBySignatureUrl) : undefined,
         issuerSignatureUrl: sigBase64 || signatureToUse || cert.issuerSignatureUrl
@@ -264,16 +261,7 @@ export function DecontaminationCertificateHistoryModal({
 
   // Execute approval in Firestore
   const executeApprove = async () => {
-    if (!canApprove) {
-      setConfirmApproveCert(null);
-      setFeedbackNotification({
-        type: 'error',
-        title: 'Permissão Insuficiente',
-        message: 'Apenas Administradores e Moderadores podem aprovar certificados de descontaminação.'
-      });
-      return;
-    }
-    if (!confirmApproveCert || !onApproveCertificate) return;
+    if (!canApprove || !confirmApproveCert || !onApproveCertificate) return;
 
     setIsApproving(true);
     setApprovingId(confirmApproveCert.id);
@@ -350,11 +338,11 @@ export function DecontaminationCertificateHistoryModal({
       return;
     }
 
-    // Both Moderators and Admins can delete certificates directly without moderator authorization
+    // Moderador e Administrador podem excluir diretamente sem necessidade de autorização
     setConfirmDeleteCert(cert);
   };
 
-  // Execute deletion in Firestore (Admin / Moderator)
+  // Execute deletion in Firestore (Moderator)
   const executeDelete = async () => {
     if (!confirmDeleteCert || !onDeleteCertificate) return;
 
@@ -639,7 +627,7 @@ export function DecontaminationCertificateHistoryModal({
                                 <span>Baixar</span>
                               </button>
 
-                              {/* Action: Delete if permitted (Admin and Moderator execute directly) */}
+                              {/* Action: Delete if permitted (Admin or Moderator executes directly) */}
                               {canDelete && (
                                 <button
                                   type="button"
@@ -997,11 +985,15 @@ export function DecontaminationCertificateHistoryModal({
                     onClick={() => handleDeleteClick(detailsCert)}
                     disabled={deletingId === detailsCert.id}
                     className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-black uppercase flex items-center gap-2 transition-all disabled:opacity-40 cursor-pointer"
-                    title="Excluir certificado do histórico"
+                    title={isModerator ? "Excluir certificado do histórico" : "Solicitar exclusão do certificado ao Moderador"}
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>
-                      {deletingId === detailsCert.id ? 'Excluindo...' : 'Excluir'}
+                      {deletingId === detailsCert.id 
+                        ? 'Excluindo...' 
+                        : isModerator 
+                        ? 'Excluir' 
+                        : 'Solicitar Exclusão'}
                     </span>
                   </button>
                 )}
@@ -1132,7 +1124,7 @@ export function DecontaminationCertificateHistoryModal({
         </div>
       )}
 
-      {/* 2. Modal Visual de Confirmação de Exclusão (Admin / Moderador) */}
+      {/* 2. Modal Visual de Confirmação de Exclusão (Moderador) */}
       {confirmDeleteCert && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-150">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
@@ -1144,7 +1136,7 @@ export function DecontaminationCertificateHistoryModal({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">Confirmar Exclusão de Certificado</h3>
-                  <p className="text-xs text-rose-300">Ação irreversível de Administrador / Moderador</p>
+                  <p className="text-xs text-rose-300">Ação irreversível de Moderador</p>
                 </div>
               </div>
               <button

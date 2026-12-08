@@ -1,4 +1,4 @@
-import { doc, getDoc, collection, getDocs, setDoc, serverTimestamp, query, where } from 'firebase/firestore';
+import { doc, getDoc, collection, getDocs, setDoc, serverTimestamp, query, where, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 
 export interface UserSignatureInfo {
@@ -117,8 +117,7 @@ export async function saveUserProfileData(
 
 /**
  * Robustly resolves the user's profile signature and job title from Firestore.
- * Checks document by UID, then searches by email or name if needed.
- * Checks multiple possible field names (signatureUrl, signature, digitalSignature, signatureBase64, userSignature).
+ * Checks document by UID first without scanning the entire collection when the UID doc exists.
  */
 export async function fetchUserProfileSignature(
   userId?: string | null,
@@ -126,12 +125,14 @@ export async function fetchUserProfileSignature(
   userName?: string | null
 ): Promise<UserSignatureInfo> {
   const result: UserSignatureInfo = {};
+  let foundByUid = false;
 
   // 1. Direct fetch by UID if available
   if (userId) {
     try {
       const userDoc = await getDoc(doc(db, 'users', userId));
       if (userDoc.exists()) {
+        foundByUid = true;
         const data = userDoc.data();
         const sig = data.signatureUrl || data.signature || data.digitalSignature || data.signatureBase64 || data.userSignature || data.assinatura;
         const job = data.jobTitle || data.cargo || data.roleTitle || data.funcao;
@@ -139,52 +140,55 @@ export async function fetchUserProfileSignature(
         if (job && typeof job === 'string' && job.trim()) result.jobTitle = job.trim();
         if (data.name && typeof data.name === 'string') result.name = data.name.trim();
 
-        if (result.signatureUrl) return result;
+        return result;
       }
     } catch (e) {
       console.warn('Direct user signature lookup by UID failed:', e);
     }
   }
 
-  // 2. Lookup across all users by email or name or username
-  if (!result.signatureUrl && (userEmail || userName || userId)) {
+  // 2. Targeted lookup by email if UID document does not exist
+  if (!foundByUid && userEmail) {
     try {
-      const usersSnap = await getDocs(collection(db, 'users'));
-      const targetEmail = userEmail?.trim().toLowerCase();
-      const targetName = userName?.trim().toLowerCase();
-      const targetId = userId?.trim();
-
-      for (const uDoc of usersSnap.docs) {
-        const data = uDoc.data();
-        const docEmail = data.email?.trim().toLowerCase();
-        const docName = data.name?.trim().toLowerCase();
-        const docUsername = data.username?.trim().toLowerCase();
-        const docUid = data.uid || uDoc.id;
-
-        const isMatch = (targetId && docUid === targetId) ||
-          (targetEmail && docEmail && (docEmail === targetEmail || docEmail.includes(targetEmail))) ||
-          (targetName && (
-            (docName && (docName === targetName || docName.includes(targetName) || targetName.includes(docName))) ||
-            (docUsername && (docUsername === targetName || targetName.includes(docUsername)))
-          ));
-
-        if (isMatch) {
-          const sig = data.signatureUrl || data.signature || data.digitalSignature || data.signatureBase64 || data.userSignature || data.assinatura;
-          const job = data.jobTitle || data.cargo || data.roleTitle || data.funcao;
-          if (sig && typeof sig === 'string' && sig.trim() && !result.signatureUrl) {
-            result.signatureUrl = sig.trim();
-          }
-          if (job && typeof job === 'string' && job.trim() && !result.jobTitle) {
-            result.jobTitle = job.trim();
-          }
-          if (data.name && !result.name) {
-            result.name = data.name;
-          }
-          if (result.signatureUrl) break;
-        }
+      const qEmail = query(
+        collection(db, 'users'),
+        where('email', '==', userEmail.trim().toLowerCase()),
+        limit(1)
+      );
+      const emailSnap = await getDocs(qEmail);
+      if (!emailSnap.empty) {
+        const data = emailSnap.docs[0].data();
+        const sig = data.signatureUrl || data.signature || data.digitalSignature || data.signatureBase64 || data.userSignature || data.assinatura;
+        const job = data.jobTitle || data.cargo || data.roleTitle || data.funcao;
+        if (sig && typeof sig === 'string' && sig.trim()) result.signatureUrl = sig.trim();
+        if (job && typeof job === 'string' && job.trim()) result.jobTitle = job.trim();
+        if (data.name && typeof data.name === 'string') result.name = data.name.trim();
+        return result;
       }
     } catch (e) {
-      console.warn('Fallback users query for signature failed:', e);
+      console.warn('Targeted email query for signature failed:', e);
+    }
+  }
+
+  // 3. Targeted lookup by name if still not found
+  if (!foundByUid && !result.signatureUrl && userName) {
+    try {
+      const qName = query(
+        collection(db, 'users'),
+        where('name', '==', userName.trim()),
+        limit(1)
+      );
+      const nameSnap = await getDocs(qName);
+      if (!nameSnap.empty) {
+        const data = nameSnap.docs[0].data();
+        const sig = data.signatureUrl || data.signature || data.digitalSignature || data.signatureBase64 || data.userSignature || data.assinatura;
+        const job = data.jobTitle || data.cargo || data.roleTitle || data.funcao;
+        if (sig && typeof sig === 'string' && sig.trim()) result.signatureUrl = sig.trim();
+        if (job && typeof job === 'string' && job.trim()) result.jobTitle = job.trim();
+        if (data.name && typeof data.name === 'string') result.name = data.name.trim();
+      }
+    } catch (e) {
+      console.warn('Targeted name query for signature failed:', e);
     }
   }
 

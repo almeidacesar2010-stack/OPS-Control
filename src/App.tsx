@@ -14,7 +14,9 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
-  writeBatch
+  writeBatch,
+  limit,
+  orderBy
 } from 'firebase/firestore';
 import { 
   onAuthStateChanged, 
@@ -118,7 +120,7 @@ import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { hashPassword, findUserByUsernameOrEmail, getUsernameInternalEmail } from './utils/authUtils';
 import { optimizeSignatureImage, saveUserProfileData } from './utils/userSignatureHelper';
 import { DeleteRequestModal } from './components/DeleteRequestModal';
-import { DeletionRequest, ModuleVisibilityConfig, UserRole, AppUser, DEFAULT_MODULE_VISIBILITY, normalizeModuleVisibility, normalizeUserRole } from './types';
+import { DeletionRequest, ModuleVisibilityConfig, UserRole, AppUser } from './types';
 import { ChecklistsModule } from './components/ChecklistsModule';
 import { ChecklistModal } from './components/ChecklistModal';
 import { OperationalChecklistData, ChecklistModelType } from './types/checklists';
@@ -226,6 +228,21 @@ interface FirestoreErrorInfo {
     tenantId: string | null | undefined;
     providerInfo: any[];
   }
+}
+
+const QUOTA_EXCEEDED_UI_MSG =
+  'Cota diária de leituras do banco de dados excedida (plano gratuito). Os dados em cache continuam visíveis; o limite reinicia à meia-noite (horário do Pacífico) ou pode ser ampliado no Firebase Console.';
+
+function isQuotaExceededError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code = (error as any)?.code ? String((error as any).code).toLowerCase() : '';
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily')
+  );
 }
 
 function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
@@ -555,7 +572,43 @@ function AppContent() {
   const [appUsers, setAppUsers] = useState<AppUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [currentUserRole, setCurrentUserRole] = useState<UserRole>('user');
-  const [moduleVisibility, setModuleVisibility] = useState<ModuleVisibilityConfig>(DEFAULT_MODULE_VISIBILITY);
+  const MODULE_VISIBILITY_CACHE_KEY = 'oeg_module_visibility_v1';
+  const DEFAULT_MODULE_VISIBILITY: ModuleVisibilityConfig = {
+    dashboard: { moderator: true, admin: false, user: false },
+    orders: { moderator: true, admin: false, user: false },
+    fleet: { moderator: true, admin: false, user: false },
+    decontamination: { moderator: true, admin: true, user: true },
+    checklists: { moderator: true, admin: true, user: true },
+    stock: { moderator: true, admin: false, user: false },
+    rnc: { moderator: true, admin: false, user: false },
+    clients: { moderator: true, admin: true, user: false },
+    equipments: { moderator: true, admin: true, user: true },
+  };
+  const normalizeRoleVisibility = (v: any, def: { moderator: boolean; admin: boolean; user: boolean }) => ({
+    moderator: v?.moderator !== undefined ? Boolean(v.moderator) : def.moderator,
+    admin: v?.admin !== undefined ? Boolean(v.admin) : def.admin,
+    user: v?.user !== undefined ? Boolean(v.user) : def.user,
+  });
+  const normalizeModuleVisibility = (raw: any): ModuleVisibilityConfig => ({
+    dashboard: normalizeRoleVisibility(raw?.dashboard, DEFAULT_MODULE_VISIBILITY.dashboard),
+    orders: normalizeRoleVisibility(raw?.orders, DEFAULT_MODULE_VISIBILITY.orders),
+    fleet: normalizeRoleVisibility(raw?.fleet, DEFAULT_MODULE_VISIBILITY.fleet),
+    decontamination: normalizeRoleVisibility(raw?.decontamination, DEFAULT_MODULE_VISIBILITY.decontamination),
+    checklists: normalizeRoleVisibility(raw?.checklists, DEFAULT_MODULE_VISIBILITY.checklists),
+    stock: normalizeRoleVisibility(raw?.stock, DEFAULT_MODULE_VISIBILITY.stock),
+    rnc: normalizeRoleVisibility(raw?.rnc, DEFAULT_MODULE_VISIBILITY.rnc),
+    clients: normalizeRoleVisibility(raw?.clients, DEFAULT_MODULE_VISIBILITY.clients),
+    equipments: normalizeRoleVisibility(raw?.equipments, DEFAULT_MODULE_VISIBILITY.equipments),
+  });
+  const [moduleVisibility, setModuleVisibility] = useState<ModuleVisibilityConfig>(() => {
+    try {
+      const cached = localStorage.getItem(MODULE_VISIBILITY_CACHE_KEY);
+      if (cached) {
+        return normalizeModuleVisibility(JSON.parse(cached));
+      }
+    } catch {}
+    return DEFAULT_MODULE_VISIBILITY;
+  });
   const [deletionRequests, setDeletionRequests] = useState<DeletionRequest[]>([]);
   const [activeRolePreview, setActiveRolePreview] = useState<UserRole | null>(null);
   const [mustChangePasswordUser, setMustChangePasswordUser] = useState<{
@@ -564,8 +617,15 @@ function AppContent() {
     userEmail: string;
   } | null>(null);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const normalizeUserRole = (r: any): UserRole => {
+    const val = String(r || 'user').toLowerCase().trim();
+    if (val === 'moderator' || val === 'moderador') return 'moderator';
+    if (val === 'admin' || val === 'adm' || val === 'administrador' || val === 'superadmin') return 'admin';
+    return 'user';
+  };
+  const normalizedCurrentRole = normalizeUserRole(currentUserRole);
   const isSuperAdmin = user?.email === "almeidacesar2010@gmail.com";
-  const effectiveRole: UserRole = activeRolePreview || (isSuperAdmin ? (currentUserRole === 'admin' ? 'admin' : 'moderator') : currentUserRole);
+  const effectiveRole: UserRole = activeRolePreview || (isSuperAdmin ? (normalizedCurrentRole === 'admin' ? 'admin' : 'moderator') : normalizedCurrentRole);
   const isModerator = effectiveRole === 'moderator' || (isSuperAdmin && !activeRolePreview);
   const isAdmin = effectiveRole === 'admin' || (isSuperAdmin && activeRolePreview === 'admin');
   const canSeeDelete = effectiveRole === 'admin' || effectiveRole === 'moderator' || (isSuperAdmin && !activeRolePreview);
@@ -573,17 +633,18 @@ function AppContent() {
 
   // Authorization helper function
   const isTabAllowed = (tab: string): boolean => {
-    if (tab === 'checklists') return !!moduleVisibility.checklists?.[effectiveRole];
-    if (tab === 'decontamination') return !!moduleVisibility.decontamination?.[effectiveRole];
-    if (tab === 'stock') return !!moduleVisibility.stock?.[effectiveRole];
-    if (tab === 'rnc') return !!moduleVisibility.rnc?.[effectiveRole];
-    if (tab === 'dashboard') return !!moduleVisibility.dashboard?.[effectiveRole];
-    if (tab === 'orders') return !!moduleVisibility.orders?.[effectiveRole];
-    if (tab === 'fleet') return !!moduleVisibility.fleet?.[effectiveRole];
-    if (tab === 'clients') return !!moduleVisibility.clients?.[effectiveRole];
-    if (tab === 'equipments') return !!moduleVisibility.equipments?.[effectiveRole];
+    const roleKey: UserRole = normalizeUserRole(effectiveRole);
+    if (tab === 'checklists') return Boolean(moduleVisibility.checklists?.[roleKey]);
+    if (tab === 'decontamination') return Boolean(moduleVisibility.decontamination?.[roleKey]);
+    if (tab === 'stock') return Boolean(moduleVisibility.stock?.[roleKey]);
+    if (tab === 'rnc') return Boolean(moduleVisibility.rnc?.[roleKey]);
+    if (tab === 'dashboard') return Boolean(moduleVisibility.dashboard?.[roleKey]);
+    if (tab === 'orders') return Boolean(moduleVisibility.orders?.[roleKey]);
+    if (tab === 'fleet') return Boolean(moduleVisibility.fleet?.[roleKey]);
+    if (tab === 'clients') return Boolean(moduleVisibility.clients?.[roleKey]);
+    if (tab === 'equipments') return Boolean(moduleVisibility.equipments?.[roleKey]);
     if (tab === 'approvals' || tab === 'access' || tab === 'settings' || tab === 'audits') {
-      return currentUserRole === 'moderator' || (isSuperAdmin && !activeRolePreview);
+      return normalizedCurrentRole === 'moderator' || (isSuperAdmin && !activeRolePreview);
     }
     return false;
   };
@@ -596,7 +657,7 @@ function AppContent() {
         ? 'checklists'
         : (isTabAllowed('decontamination')
           ? 'decontamination'
-          : (['checklists', 'decontamination', 'equipments', 'clients', 'orders', 'fleet', 'dashboard', 'stock', 'rnc', 'approvals', 'access', 'settings', 'audits'] as const).find(t => isTabAllowed(t)) || 'checklists');
+          : (['checklists', 'decontamination', 'stock', 'rnc', 'equipments', 'clients', 'orders', 'fleet', 'dashboard', 'approvals', 'access', 'settings', 'audits'] as const).find(t => isTabAllowed(t)) || 'checklists');
       
       if (activeTab !== fallbackTab) {
         setActiveTab(fallbackTab as any);
@@ -619,11 +680,7 @@ function AppContent() {
           }
         } else {
           // Silent block & redirect to allowed page
-          const fallback = isTabAllowed('checklists')
-            ? 'checklists'
-            : (isTabAllowed('decontamination')
-              ? 'decontamination'
-              : (['checklists', 'decontamination', 'equipments', 'clients', 'orders', 'fleet', 'dashboard', 'stock', 'rnc', 'approvals', 'access', 'settings', 'audits'] as const).find(t => isTabAllowed(t)) || 'checklists');
+          const fallback = isTabAllowed('checklists') ? 'checklists' : (isTabAllowed('decontamination') ? 'decontamination' : 'equipments');
           setActiveTab(fallback as any);
           window.location.hash = fallback;
         }
@@ -769,7 +826,8 @@ function AppContent() {
 
   useEffect(() => {
     if (globalError) {
-      const timer = setTimeout(() => setGlobalError(null), 5000);
+      const duration = globalError === QUOTA_EXCEEDED_UI_MSG ? 12000 : 5000;
+      const timer = setTimeout(() => setGlobalError(null), duration);
       return () => clearTimeout(timer);
     }
   }, [globalError]);
@@ -801,6 +859,16 @@ function AppContent() {
     }
   };
 
+  const handleListenerError = (error: unknown, operationType: OperationType, path: string) => {
+    if (isQuotaExceededError(error)) {
+      console.warn(`Firestore quota exceeded on ${path}:`, error);
+      setGlobalError(QUOTA_EXCEEDED_UI_MSG);
+      return;
+    }
+    console.error(`Listener error on ${path}:`, error);
+    handleFirestoreError(error, operationType, path);
+  };
+
   // Auth Listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -811,239 +879,10 @@ function AppContent() {
     return unsubscribe;
   }, []);
 
-  // Connection Test
-  useEffect(() => {
-    async function testConnection() {
-      try {
-        await getDocFromServer(doc(db, 'test', 'connection'));
-      } catch (error) {
-        if(error instanceof Error && error.message.includes('the client is offline')) {
-          console.error("Please check your Firebase configuration. ");
-        }
-      }
-    }
-    testConnection();
-  }, []);
-
-  // Data Listeners (Orders & Clients)
+  // Core User Profile & Module Visibility Listeners (depends only on user.uid & isAuthReady, never currentUserRole)
   useEffect(() => {
     if (!user || !isAuthReady) return;
 
-    console.log("Setting up real-time listeners for Orders and Clients...");
-
-    // Orders Listener
-    const qOrders = collection(db, 'serviceOrders');
-    const unsubOrders = onSnapshot(qOrders, (snapshot) => {
-      console.log(`Received ${snapshot.docs.length} orders from Firestore`);
-      const ordersData = snapshot.docs.map(doc => {
-        const data = doc.data();
-        // Robust status normalization
-        let status = data.status || 'Em Manutenção';
-        const normalized = status.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-        
-        if (normalized === 'concluido') {
-          status = 'Concluído';
-        } else if (normalized.includes('manutencao') || normalized.includes('andamento')) {
-          status = 'Em Manutenção';
-        } else {
-          status = 'Em Manutenção';
-        }
-        
-        return { id: doc.id, ...data, status } as ServiceOrder;
-      });
-      setOrders(ordersData);
-    }, (error) => {
-      console.error("Orders listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'serviceOrders');
-    });
-
-    // Clients Listener
-    const qClients = collection(db, 'clients');
-    const unsubClients = onSnapshot(qClients, (snapshot) => {
-      console.log(`Received ${snapshot.docs.length} clients from Firestore`);
-      setClients(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Client[]);
-    }, (error) => {
-      console.error("Clients listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'clients');
-    });
-
-    // Audit Logs Listener (Moderators only)
-    let unsubAudits = () => {};
-    if (currentUserRole === 'moderator' || user.email === "almeidacesar2010@gmail.com") {
-      const qAudits = query(collection(db, 'auditLogs'));
-      unsubAudits = onSnapshot(qAudits, (snapshot) => {
-        const logs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as AuditLog[];
-        // Sort by timestamp descending
-        setAuditLogs(logs.sort((a, b) => {
-          const tA = a.timestamp?.toMillis ? a.timestamp.toMillis() : 0;
-          const tB = b.timestamp?.toMillis ? b.timestamp.toMillis() : 0;
-          return tB - tA;
-        }));
-      }, (error) => {
-        console.error("Audit logs listener error:", error);
-        handleFirestoreError(error, OperationType.GET, 'auditLogs');
-      });
-    }
-
-    const unsubEquipments = onSnapshot(collection(db, 'equipments'), (snapshot) => {
-      setEquipments(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as Equipment[]);
-    }, (error) => {
-      console.error("Equipments listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'equipments');
-    });
-
-    const unsubFleetEquipment = onSnapshot(collection(db, 'fleetEquipment'), (snapshot) => {
-      setFleetEquipment(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as FleetEquipment[]);
-    }, (error) => {
-      console.error("Fleet equipment listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'fleetEquipment');
-    });
-
-    const unsubFleetHistory = onSnapshot(collection(db, 'fleetHistory'), (snapshot) => {
-      setFleetHistory(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })) as FleetHistoryEntry[]);
-    }, (error) => {
-      console.error("Fleet history listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'fleetHistory');
-    });
-
-    const unsubDecontamination = onSnapshot(collection(db, 'decontaminationOperations'), (snapshot) => {
-      const ops = snapshot.docs.map(doc => {
-        const raw = doc.data() as DecontaminationOperation;
-        return {
-          id: doc.id,
-          ...raw,
-          product: raw.product ? String(raw.product).trim().toUpperCase() : '',
-          equipmentNumber: raw.equipmentNumber ? String(raw.equipmentNumber).trim().toUpperCase() : '',
-          model: raw.model ? String(raw.model).trim().toUpperCase() : '',
-          client: raw.client ? String(raw.client).trim().toUpperCase() : '',
-          invoiceNumber: raw.invoiceNumber ? String(raw.invoiceNumber).trim().toUpperCase() : ''
-        };
-      }) as DecontaminationOperation[];
-      setDecontaminationOperations(ops);
-    }, (error) => {
-      console.error("Decontamination operations listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'decontaminationOperations');
-    });
-
-    const unsubVisibility = onSnapshot(doc(db, 'settings', 'moduleVisibility'), (snapshot) => {
-      if (snapshot.exists()) {
-        const normalized = normalizeModuleVisibility(snapshot.data());
-        setModuleVisibility(normalized);
-      } else {
-        setModuleVisibility(DEFAULT_MODULE_VISIBILITY);
-      }
-    }, (error) => {
-      console.error("Module visibility listener error:", error);
-    });
-
-    const unsubDelReqs = onSnapshot(collection(db, 'deletionRequests'), (snapshot) => {
-      const reqs = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as DeletionRequest[];
-      setDeletionRequests(reqs.sort((a, b) => {
-        const tA = a.requestedAt?.toMillis ? a.requestedAt.toMillis() : 0;
-        const tB = b.requestedAt?.toMillis ? b.requestedAt.toMillis() : 0;
-        return tB - tA;
-      }));
-    });
-
-    const unsubChecklists = onSnapshot(collection(db, 'checklists'), (snapshot) => {
-      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as OperationalChecklistData[];
-      setChecklists(list.sort((a, b) => {
-        const tA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : (a.createdAt?.toMillis ? a.createdAt.toMillis() : 0);
-        const tB = b.updatedAt?.toMillis ? b.updatedAt.toMillis() : (b.createdAt?.toMillis ? b.createdAt.toMillis() : 0);
-        return tB - tA;
-      }));
-    }, (error) => {
-      console.error("Checklists listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'checklists');
-    });
-
-    const unsubStockItems = onSnapshot(collection(db, 'stockItems'), (snapshot) => {
-      const items = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StockItem[];
-      setStockItems(items.sort((a, b) => a.name.localeCompare(b.name)));
-    }, (error) => {
-      console.error("Stock items listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'stockItems');
-    });
-
-    const unsubStockMovements = onSnapshot(collection(db, 'stockMovements'), (snapshot) => {
-      const movements = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StockMovement[];
-      setStockMovements(movements.sort((a, b) => {
-        const tA = new Date(a.date || a.createdAt).getTime();
-        const tB = new Date(b.date || b.createdAt).getTime();
-        return tB - tA;
-      }));
-    }, (error) => {
-      console.error("Stock movements listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'stockMovements');
-    });
-
-    const unsubStockCategories = onSnapshot(doc(db, 'settings', 'stockCategories'), (docSnap) => {
-      if (docSnap.exists() && Array.isArray(docSnap.data()?.categories) && docSnap.data().categories.length > 0) {
-        setStockCategories(docSnap.data().categories);
-      } else {
-        setStockCategories(DEFAULT_STOCK_CATEGORIES);
-      }
-    }, (error) => {
-      console.warn("Stock categories listener note:", error);
-    });
-
-    const unsubRNCReports = onSnapshot(collection(db, 'rncReports'), (snapshot) => {
-      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as NonConformanceReport[];
-      setRncReports(list.sort((a, b) => {
-        const tA = (a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.openDate || 0).getTime());
-        const tB = (b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.openDate || 0).getTime());
-        return tB - tA;
-      }));
-    }, (error) => {
-      console.error("RNC listener error:", error);
-      handleFirestoreError(error, OperationType.GET, 'rncReports');
-    });
-
-    return () => {
-      unsubOrders();
-      unsubClients();
-      unsubAudits();
-      unsubEquipments();
-      unsubFleetEquipment();
-      unsubFleetHistory();
-      unsubDecontamination();
-      unsubVisibility();
-      unsubDelReqs();
-      unsubChecklists();
-      unsubStockItems();
-      unsubStockMovements();
-      unsubStockCategories();
-      unsubRNCReports();
-    };
-  }, [user, isAuthReady, currentUserRole]);
-
-  // Fix orders with missing clients
-  useEffect(() => {
-    if (!user || !isAuthReady || orders.length === 0 || clients.length === 0) return;
-
-    const ordersWithMissingClients = orders.filter(order => !clients.some(c => c.id === order.clientId));
-    
-    if (ordersWithMissingClients.length > 0) {
-      console.log(`Found ${ordersWithMissingClients.length} orders with missing clients. Fixing...`);
-      const batch = writeBatch(db);
-      ordersWithMissingClients.forEach(order => {
-        const randomClient = clients[Math.floor(Math.random() * clients.length)];
-        batch.update(doc(db, 'serviceOrders', order.id), {
-          clientId: randomClient.id,
-          updatedAt: serverTimestamp()
-        });
-      });
-      batch.commit().catch(err => console.error("Error fixing missing clients:", err));
-    }
-  }, [orders, clients, user, isAuthReady]);
-
-  // User Role & Admin Listeners
-  useEffect(() => {
-    if (!user || !isAuthReady) return;
-
-    console.log("Setting up role listener for user:", user.uid);
-
-    // User Role Listener
     const userRef = doc(db, 'users', user.uid);
     const unsubUser = onSnapshot(userRef, async (docSnap) => {
       if (docSnap.exists()) {
@@ -1069,7 +908,6 @@ function AppContent() {
         }
 
         const role = normalizeUserRole(data.role);
-        console.log("Current user role updated:", role);
         setCurrentUserRole(role);
         setProfileForm({
           name: data.name || '',
@@ -1082,7 +920,7 @@ function AppContent() {
         let healed = false;
         if (user.email) {
           try {
-            const q = query(collection(db, 'users'), where('email', '==', user.email.toLowerCase()));
+            const q = query(collection(db, 'users'), where('email', '==', user.email.toLowerCase()), limit(1));
             const snap = await getDocs(q);
             if (!snap.empty) {
               const matchedDoc = snap.docs[0];
@@ -1109,7 +947,6 @@ function AppContent() {
             setGlobalError("Sua conta não existe mais no sistema.");
           } else {
             // Bootstrap first user as admin if it's the owner email
-            console.log("Bootstrapping owner as admin...");
             setCurrentUserRole('admin');
             setDoc(userRef, {
               email: user.email,
@@ -1120,24 +957,240 @@ function AppContent() {
           }
         }
       }
+    }, (error) => {
+      handleListenerError(error, OperationType.GET, `users/${user.uid}`);
     });
 
-    // Users Listener for all users (to keep signatures, job titles, and names up to date)
-    const unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
-      console.log(`Received ${snapshot.docs.length} users from Firestore`);
-      setAppUsers(snapshot.docs.map(d => {
-        const raw = d.data();
-        return { id: d.id, ...raw, role: normalizeUserRole(raw.role) };
-      }) as AppUser[]);
+    const unsubVisibility = onSnapshot(doc(db, 'settings', 'moduleVisibility'), (snapshot) => {
+      if (snapshot.exists()) {
+        const merged = normalizeModuleVisibility(snapshot.data());
+        setModuleVisibility(merged);
+        try {
+          localStorage.setItem(MODULE_VISIBILITY_CACHE_KEY, JSON.stringify(merged));
+        } catch {}
+      }
     }, (error) => {
-      console.error("Users listener error:", error);
+      if (isQuotaExceededError(error)) {
+        console.warn("Quota exceeded loading moduleVisibility; using cached config.");
+      } else {
+        console.warn("Could not load moduleVisibility:", error);
+      }
     });
 
     return () => {
       unsubUser();
-      unsubUsers();
+      unsubVisibility();
     };
-  }, [user, isAuthReady, currentUserRole]);
+  }, [user?.uid, isAuthReady]);
+
+  // Scoped & Bounded Data Listeners (gated by visibility & active tab to avoid redundant reads)
+  const isAuthenticatedReady = Boolean(user && isAuthReady);
+  const isActualModerator = normalizedCurrentRole === 'moderator' || isSuperAdmin;
+  const needOrders = isAuthenticatedReady && (isActualModerator || isTabAllowed('dashboard') || isTabAllowed('orders') || isTabAllowed('fleet'));
+  const needClients = isAuthenticatedReady && (isActualModerator || isTabAllowed('dashboard') || isTabAllowed('orders') || isTabAllowed('fleet') || isTabAllowed('decontamination') || isTabAllowed('checklists') || isTabAllowed('rnc') || isTabAllowed('clients'));
+  const needEquipments = isAuthenticatedReady && (isActualModerator || isTabAllowed('dashboard') || isTabAllowed('orders') || isTabAllowed('checklists') || isTabAllowed('equipments'));
+  const needFleetEquipment = isAuthenticatedReady && (isActualModerator || isTabAllowed('fleet') || isTabAllowed('decontamination') || isTabAllowed('checklists') || isTabAllowed('rnc'));
+  const needFleetHistory = isAuthenticatedReady && (isActualModerator || isTabAllowed('fleet')) && activeTab === 'fleet';
+  const needDecontamination = isAuthenticatedReady && (isActualModerator || isTabAllowed('decontamination')) && activeTab === 'decontamination';
+  const needChecklists = isAuthenticatedReady && (isActualModerator || isTabAllowed('checklists')) && activeTab === 'checklists';
+  const needStock = isAuthenticatedReady && (isActualModerator || isTabAllowed('stock')) && activeTab === 'stock';
+  const needRnc = isAuthenticatedReady && (isActualModerator || isTabAllowed('rnc'));
+  const needDeletionRequests = isAuthenticatedReady && isActualModerator;
+  const needAuditLogs = isAuthenticatedReady && isActualModerator && activeTab === 'audits';
+  const needAllUsers = isAuthenticatedReady && isActualModerator && (activeTab === 'access' || activeTab === 'audits');
+
+  useEffect(() => {
+    if (!needOrders) return;
+    const qOrders = query(collection(db, 'serviceOrders'), limit(1000));
+    const unsubOrders = onSnapshot(qOrders, (snapshot) => {
+      const ordersData = snapshot.docs.map(docSnap => {
+        const data = docSnap.data();
+        let status = data.status || 'Em Manutenção';
+        const normalized = status.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        if (normalized === 'concluido') {
+          status = 'Concluído';
+        } else {
+          status = 'Em Manutenção';
+        }
+        return { id: docSnap.id, ...data, status } as ServiceOrder;
+      });
+      setOrders(ordersData);
+    }, (error) => handleListenerError(error, OperationType.GET, 'serviceOrders'));
+    return () => unsubOrders();
+  }, [user?.uid, needOrders]);
+
+  useEffect(() => {
+    if (!needClients) return;
+    const qClients = query(collection(db, 'clients'), limit(300));
+    const unsubClients = onSnapshot(qClients, (snapshot) => {
+      setClients(snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as Client[]);
+    }, (error) => handleListenerError(error, OperationType.GET, 'clients'));
+    return () => unsubClients();
+  }, [user?.uid, needClients]);
+
+  useEffect(() => {
+    if (!needEquipments) return;
+    const qEquipments = query(collection(db, 'equipments'), limit(500));
+    const unsubEquipments = onSnapshot(qEquipments, (snapshot) => {
+      setEquipments(snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as Equipment[]);
+    }, (error) => handleListenerError(error, OperationType.GET, 'equipments'));
+    return () => unsubEquipments();
+  }, [user?.uid, needEquipments]);
+
+  useEffect(() => {
+    if (!needFleetEquipment) return;
+    const qFleet = query(collection(db, 'fleetEquipment'), limit(1000));
+    const unsubFleetEquipment = onSnapshot(qFleet, (snapshot) => {
+      setFleetEquipment(snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as FleetEquipment[]);
+    }, (error) => handleListenerError(error, OperationType.GET, 'fleetEquipment'));
+    return () => unsubFleetEquipment();
+  }, [user?.uid, needFleetEquipment]);
+
+  useEffect(() => {
+    if (!needFleetHistory) return;
+    const qFleetHistory = query(collection(db, 'fleetHistory'), limit(300));
+    const unsubFleetHistory = onSnapshot(qFleetHistory, (snapshot) => {
+      setFleetHistory(snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as FleetHistoryEntry[]);
+    }, (error) => handleListenerError(error, OperationType.GET, 'fleetHistory'));
+    return () => unsubFleetHistory();
+  }, [user?.uid, needFleetHistory]);
+
+  useEffect(() => {
+    if (!needDecontamination) return;
+    const qDecon = query(collection(db, 'decontaminationOperations'), limit(1000));
+    const unsubDecontamination = onSnapshot(qDecon, (snapshot) => {
+      const ops = snapshot.docs.map(docSnap => {
+        const raw = docSnap.data() as DecontaminationOperation;
+        return {
+          id: docSnap.id,
+          ...raw,
+          product: raw.product ? String(raw.product).trim().toUpperCase() : '',
+          equipmentNumber: raw.equipmentNumber ? String(raw.equipmentNumber).trim().toUpperCase() : '',
+          model: raw.model ? String(raw.model).trim().toUpperCase() : '',
+          client: raw.client ? String(raw.client).trim().toUpperCase() : '',
+          invoiceNumber: raw.invoiceNumber ? String(raw.invoiceNumber).trim().toUpperCase() : ''
+        };
+      }) as DecontaminationOperation[];
+      setDecontaminationOperations(ops);
+    }, (error) => handleListenerError(error, OperationType.GET, 'decontaminationOperations'));
+    return () => unsubDecontamination();
+  }, [user?.uid, needDecontamination]);
+
+  useEffect(() => {
+    if (!needChecklists) return;
+    const qChecklists = query(collection(db, 'checklists'), limit(300));
+    const unsubChecklists = onSnapshot(qChecklists, (snapshot) => {
+      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as OperationalChecklistData[];
+      setChecklists(list.sort((a, b) => {
+        const tA = a.updatedAt?.toMillis ? a.updatedAt.toMillis() : (a.createdAt?.toMillis ? a.createdAt.toMillis() : 0);
+        const tB = b.updatedAt?.toMillis ? b.updatedAt.toMillis() : (b.createdAt?.toMillis ? b.createdAt.toMillis() : 0);
+        return tB - tA;
+      }));
+    }, (error) => handleListenerError(error, OperationType.GET, 'checklists'));
+    return () => unsubChecklists();
+  }, [user?.uid, needChecklists]);
+
+  useEffect(() => {
+    if (!needStock) return;
+    const unsubStockItems = onSnapshot(query(collection(db, 'stockItems'), limit(300)), (snapshot) => {
+      const items = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StockItem[];
+      setStockItems(items.sort((a, b) => a.name.localeCompare(b.name)));
+    }, (error) => handleListenerError(error, OperationType.GET, 'stockItems'));
+
+    const unsubStockMovements = onSnapshot(query(collection(db, 'stockMovements'), limit(300)), (snapshot) => {
+      const movements = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as StockMovement[];
+      setStockMovements(movements.sort((a, b) => {
+        const tA = new Date(a.date || a.createdAt).getTime();
+        const tB = new Date(b.date || b.createdAt).getTime();
+        return tB - tA;
+      }));
+    }, (error) => handleListenerError(error, OperationType.GET, 'stockMovements'));
+
+    const unsubStockCategories = onSnapshot(doc(db, 'settings', 'stockCategories'), (docSnap) => {
+      if (docSnap.exists() && Array.isArray(docSnap.data()?.categories) && docSnap.data().categories.length > 0) {
+        setStockCategories(docSnap.data().categories);
+      } else {
+        setStockCategories(DEFAULT_STOCK_CATEGORIES);
+      }
+    }, (error) => {
+      console.warn("Stock categories listener note:", error);
+    });
+
+    return () => {
+      unsubStockItems();
+      unsubStockMovements();
+      unsubStockCategories();
+    };
+  }, [user?.uid, needStock]);
+
+  useEffect(() => {
+    if (!needRnc) return;
+    const unsubRNCReports = onSnapshot(query(collection(db, 'rncReports'), limit(300)), (snapshot) => {
+      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as NonConformanceReport[];
+      setRncReports(list.sort((a, b) => {
+        const tA = (a.createdAt?.toMillis ? a.createdAt.toMillis() : new Date(a.openDate || 0).getTime());
+        const tB = (b.createdAt?.toMillis ? b.createdAt.toMillis() : new Date(b.openDate || 0).getTime());
+        return tB - tA;
+      }));
+    }, (error) => handleListenerError(error, OperationType.GET, 'rncReports'));
+    return () => unsubRNCReports();
+  }, [user?.uid, needRnc]);
+
+  useEffect(() => {
+    if (!needDeletionRequests) return;
+    const unsubDelReqs = onSnapshot(query(collection(db, 'deletionRequests'), limit(200)), (snapshot) => {
+      const reqs = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as DeletionRequest[];
+      setDeletionRequests(reqs.sort((a, b) => {
+        const tA = a.requestedAt?.toMillis ? a.requestedAt.toMillis() : 0;
+        const tB = b.requestedAt?.toMillis ? b.requestedAt.toMillis() : 0;
+        return tB - tA;
+      }));
+    }, (error) => handleListenerError(error, OperationType.GET, 'deletionRequests'));
+    return () => unsubDelReqs();
+  }, [user?.uid, needDeletionRequests]);
+
+  useEffect(() => {
+    if (!needAuditLogs) return;
+    const qAudits = query(collection(db, 'auditLogs'), orderBy('timestamp', 'desc'), limit(200));
+    const unsubAudits = onSnapshot(qAudits, (snapshot) => {
+      const logs = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as AuditLog[];
+      setAuditLogs(logs);
+    }, (error) => handleListenerError(error, OperationType.GET, 'auditLogs'));
+    return () => unsubAudits();
+  }, [user?.uid, needAuditLogs]);
+
+  useEffect(() => {
+    if (!needAllUsers) return;
+    const unsubUsers = onSnapshot(query(collection(db, 'users'), limit(200)), (snapshot) => {
+      setAppUsers(snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as AppUser[]);
+    }, (error) => {
+      if (isQuotaExceededError(error)) {
+        console.warn("Quota exceeded on users listener:", error);
+      } else {
+        console.error("Users listener error:", error);
+      }
+    });
+    return () => unsubUsers();
+  }, [user?.uid, needAllUsers]);
+
+  // Fix orders with missing clients (Moderator only, when Orders are loaded)
+  useEffect(() => {
+    if (!user || !isAuthReady || !isActualModerator || orders.length === 0 || clients.length === 0) return;
+
+    const ordersWithMissingClients = orders.filter(order => !clients.some(c => c.id === order.clientId));
+    
+    if (ordersWithMissingClients.length > 0) {
+      const batch = writeBatch(db);
+      ordersWithMissingClients.forEach(order => {
+        const randomClient = clients[Math.floor(Math.random() * clients.length)];
+        batch.update(doc(db, 'serviceOrders', order.id), {
+          clientId: randomClient.id,
+          updatedAt: serverTimestamp()
+        });
+      });
+      batch.commit().catch(err => console.error("Error fixing missing clients:", err));
+    }
+  }, [orders, clients, user, isAuthReady, isActualModerator]);
 
   useEffect(() => {
     const unsubscribe = onSnapshot(doc(db, 'settings', 'appConfig'), (docSnap) => {
@@ -2921,8 +2974,8 @@ const generatePDF = (order: any) => {
 
   const handleDeleteDecontaminationOperation = async (id: string) => {
     if (!user) return;
-    if (!isModerator && !isAdmin) {
-      setGlobalError('Apenas Administradores e Moderadores podem excluir operações de descontaminação.');
+    if (effectiveRole !== 'admin' && effectiveRole !== 'moderator') {
+      setGlobalError("Apenas Administradores e Moderadores podem excluir operações de descontaminação.");
       return;
     }
     const op = decontaminationOperations.find(o => o.id === id);
@@ -3183,8 +3236,11 @@ const generatePDF = (order: any) => {
     if (!user) return;
     try {
       const normalized = normalizeModuleVisibility(newConfig);
-      setModuleVisibility(normalized);
       await setDoc(doc(db, 'settings', 'moduleVisibility'), normalized);
+      setModuleVisibility(normalized);
+      try {
+        localStorage.setItem(MODULE_VISIBILITY_CACHE_KEY, JSON.stringify(normalized));
+      } catch {}
       await addAuditLog(
         'UPDATE',
         'SETTINGS',
@@ -3195,7 +3251,7 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 4000);
     } catch (err: any) {
       console.error("Error updating module visibility:", err);
-      setGlobalError("Erro ao salvar permissões.");
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao salvar permissões.");
       throw err;
     }
   };
@@ -3295,8 +3351,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (err: any) {
       console.error("Error saving stock item:", err);
-      setGlobalError("Erro ao salvar item de estoque.");
-      handleFirestoreError(err, OperationType.WRITE, 'stockItems');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao salvar item de estoque.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'stockItems');
+      }
       throw err;
     }
   };
@@ -3377,8 +3435,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 4000);
     } catch (err: any) {
       console.error("Error confirming inbound:", err);
-      setGlobalError("Erro ao registrar entrada de materiais.");
-      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao registrar entrada de materiais.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      }
       throw err;
     }
   };
@@ -3430,8 +3490,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 4000);
     } catch (err: any) {
       console.error("Error confirming outbound:", err);
-      setGlobalError("Erro ao registrar saída de materiais.");
-      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao registrar saída de materiais.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      }
       throw err;
     }
   };
@@ -3478,8 +3540,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (err: any) {
       console.error("Error confirming adjustment:", err);
-      setGlobalError("Erro ao realizar ajuste de estoque.");
-      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao realizar ajuste de estoque.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      }
       throw err;
     }
   };
@@ -3535,8 +3599,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (err: any) {
       console.error("Error reversing movement:", err);
-      setGlobalError("Erro ao estornar movimentação.");
-      handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao estornar movimentação.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'stockMovements');
+      }
       throw err;
     }
   };
@@ -3678,8 +3744,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 3500);
     } catch (err: any) {
       console.error("Error saving RNC:", err);
-      setGlobalError("Erro ao salvar Relatório de Não Conformidade.");
-      handleFirestoreError(err, OperationType.WRITE, 'rncReports');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao salvar Relatório de Não Conformidade.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.WRITE, 'rncReports');
+      }
       throw err;
     }
   };
@@ -3693,8 +3761,10 @@ const generatePDF = (order: any) => {
       setTimeout(() => setSuccessMessage(null), 3000);
     } catch (err: any) {
       console.error("Error deleting RNC:", err);
-      setGlobalError("Erro ao excluir RNC.");
-      handleFirestoreError(err, OperationType.DELETE, 'rncReports');
+      setGlobalError(isQuotaExceededError(err) ? QUOTA_EXCEEDED_UI_MSG : "Erro ao excluir RNC.");
+      if (!isQuotaExceededError(err)) {
+        handleFirestoreError(err, OperationType.DELETE, 'rncReports');
+      }
       throw err;
     }
   };
@@ -5501,7 +5571,7 @@ const generatePDF = (order: any) => {
                   }}
                   logoUrl={logoUrl}
                 />
-              ) : activeTab === 'stock' && isTabAllowed('stock') ? (
+              ) : activeTab === 'stock' ? (
                 <StockManagement
                   stockItems={stockItems}
                   stockMovements={stockMovements}
@@ -5521,7 +5591,7 @@ const generatePDF = (order: any) => {
                   onReversalMovement={handleReversalMovement}
                   onSeedDemoStock={handleSeedDemoStock}
                 />
-              ) : activeTab === 'rnc' && isTabAllowed('rnc') ? (
+              ) : activeTab === 'rnc' ? (
                 <RNCManagement
                   reports={rncReports}
                   fleetEquipments={fleetEquipment}

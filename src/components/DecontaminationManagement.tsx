@@ -65,7 +65,7 @@ import {
 import { format, parseISO, subMonths, addMonths, subWeeks, addWeeks } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { motion, AnimatePresence } from 'motion/react';
-import { collection, addDoc, setDoc, deleteDoc, doc, getDoc, getDocs, where, onSnapshot, query, orderBy } from 'firebase/firestore';
+import { collection, addDoc, setDoc, deleteDoc, doc, onSnapshot, query, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 
 import { FleetEquipment } from '../types/fleet';
@@ -101,7 +101,7 @@ import {
   DECON_MIN_DATE_OBJ,
   isOpOnOrAfterMinDate
 } from '../utils/decontaminationUtils';
-import { UserRole, normalizeUserRole } from '../types';
+import { UserRole } from '../types';
 import { DecontaminationModal } from './DecontaminationModal';
 import { TankHistoryModal } from './TankHistoryModal';
 import { DecontaminationCertificateModal } from './DecontaminationCertificateModal';
@@ -172,9 +172,7 @@ export function DecontaminationManagement({
     return (rawOperations || []).filter(op => isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ));
   }, [rawOperations]);
 
-  const normalizedRole = normalizeUserRole(userRole);
-  const canDelete = normalizedRole === 'admin' || normalizedRole === 'moderator';
-  const canApprove = normalizedRole === 'admin' || normalizedRole === 'moderator';
+  const canDelete = userRole === 'admin' || userRole === 'moderator';
   // Modal states
   const [isOpModalOpen, setIsOpModalOpen] = useState(false);
   const [editingOp, setEditingOp] = useState<DecontaminationOperation | null>(null);
@@ -185,17 +183,19 @@ export function DecontaminationManagement({
   const [editingCert, setEditingCert] = useState<DecontaminationCertificate | null>(null);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [certificates, setCertificates] = useState<DecontaminationCertificate[]>([]);
+  const [certQuotaError, setCertQuotaError] = useState<string | null>(null);
 
-  // Sync Certificates from Firestore
+  // Sync Certificates from Firestore (bounded to prevent quota exhaustion)
   useEffect(() => {
     try {
-      const colRef = collection(db, 'decontaminationCertificates');
+      const colRef = query(collection(db, 'decontaminationCertificates'), limit(300));
       const unsubscribe = onSnapshot(colRef, (snapshot) => {
+        setCertQuotaError(null);
         const certsList: DecontaminationCertificate[] = [];
-        snapshot.forEach((doc) => {
-          const raw = doc.data() as DecontaminationCertificate;
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as DecontaminationCertificate;
           certsList.push({
-            id: doc.id,
+            id: docSnap.id,
             ...raw,
             client: raw.client ? raw.client.toUpperCase() : '',
             tanks: (raw.tanks || []).map(t => ({
@@ -212,12 +212,18 @@ export function DecontaminationManagement({
           return tB - tA;
         });
         setCertificates(certsList);
-      }, (error) => {
-        console.error('Error listening to certificates:', error);
+      }, (error: any) => {
+        const msg = (error?.message || '').toLowerCase();
+        if (error?.code === 'resource-exhausted' || msg.includes('quota')) {
+          console.warn('Firestore quota exceeded for decontaminationCertificates listener.');
+          setCertQuotaError('Cota diária de leituras do Firestore excedida. Certificados novos ou atualizados poderão não sincronizar até a renovação do limite.');
+        } else {
+          console.error('Error listening to certificates:', error);
+        }
       });
       return () => unsubscribe();
     } catch (e) {
-      console.error('Firestore listener error for certificates:', e);
+      console.warn('Firestore listener setup note for certificates:', e);
     }
   }, []);
 
@@ -238,11 +244,12 @@ export function DecontaminationManagement({
 
   const handleSaveCertificate = async (cert: DecontaminationCertificate) => {
     try {
-      const { id, ...rawCertData } = cert;
+      const { id, pdfDataUri: _omitPdfBlob, ...rawCertData } = cert;
       const certData = cleanForFirestore(rawCertData);
+      // Do not persist heavy base64 PDF blobs in Firestore (PDFs are generated on demand)
+      certData.pdfDataUri = null;
       
-      if (!canApprove || cert.approvalStatus === 'pending_approval') {
-        certData.approvalStatus = 'pending_approval';
+      if (cert.approvalStatus === 'pending_approval') {
         certData.approvedByName = null;
         certData.approvedById = null;
         certData.approvedDate = null;
@@ -251,7 +258,6 @@ export function DecontaminationManagement({
         certData.approvedBy = null;
         certData.approvedByJobTitle = null;
         certData.approvedBySignatureUrl = null;
-        certData.pdfDataUri = null;
       }
 
       if (id && !id.startsWith('cert_')) {
@@ -275,9 +281,6 @@ export function DecontaminationManagement({
   };
 
   const handleDeleteCertificate = async (id: string) => {
-    if (!canDelete) {
-      throw new Error('Apenas Administradores e Moderadores podem excluir certificados.');
-    }
     try {
       await deleteDoc(doc(db, 'decontaminationCertificates', id));
       setCertificates(prev => prev.filter(c => c.id !== id));
@@ -288,9 +291,6 @@ export function DecontaminationManagement({
   };
 
   const handleApproveCertificate = async (certId: string, approverName: string, approverId: string) => {
-    if (!canApprove) {
-      throw new Error('Apenas Administradores e Moderadores podem aprovar certificados.');
-    }
     try {
       const now = new Date();
       const approvedDate = format(now, 'yyyy-MM-dd');
@@ -755,6 +755,23 @@ export function DecontaminationManagement({
           </button>
         </div>
       </div>
+
+      {certQuotaError && (
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs font-bold flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>{certQuotaError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCertQuotaError(null)}
+            className="p-1 hover:bg-amber-200/50 dark:hover:bg-amber-800/50 rounded-lg transition-colors"
+            title="Fechar aviso"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* ========================================================== */}
       {/* PARTE 1 — QUATRO INDICADORES PRINCIPAIS                   */}
@@ -1911,7 +1928,17 @@ export function DecontaminationManagement({
 
                           {canDelete && (
                             <button
-                              onClick={() => onDeleteOperation(op.id)}
+                              onClick={() => {
+                                if (userRole === 'admin' && onRequestDelete) {
+                                  onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
+                                } else if (userRole === 'moderator') {
+                                  onDeleteOperation(op.id);
+                                } else if (onRequestDelete) {
+                                  onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
+                                } else {
+                                  onDeleteOperation(op.id);
+                                }
+                              }}
                               className="p-2 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                               title="Excluir Operação"
                             >

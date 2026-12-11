@@ -15,8 +15,9 @@ service cloud.firestore {
     function isModerator() {
       return isAuthenticated() &&
         (
-          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'moderator') ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role is string &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.lower() in ['moderator', 'moderador']) ||
           (request.auth.token.email != null && request.auth.token.email == "almeidacesar2010@gmail.com")
         );
     }
@@ -24,8 +25,9 @@ service cloud.firestore {
     function isAdmin() {
       return isAuthenticated() &&
         (
-          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['moderator', 'admin']) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role is string &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.lower() in ['moderator', 'moderador', 'admin', 'adm', 'administrador', 'superadmin']) ||
           (request.auth.token.email != null && request.auth.token.email == "almeidacesar2010@gmail.com")
         );
     }
@@ -57,7 +59,9 @@ service cloud.firestore {
 
     match /decontaminationCertificates/{certId} {
       allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated();
+      allow create, update: if isAuthenticated() && (
+        request.resource.data.get('approvalStatus', 'pending_approval') != 'approved' || isAdmin()
+      );
       allow delete: if isAuthenticated() && isAdmin();
     }
 

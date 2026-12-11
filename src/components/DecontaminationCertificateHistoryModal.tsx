@@ -28,6 +28,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { DecontaminationCertificate, CHECKLIST_ITEMS } from '../types/decontamination';
+import { normalizeUserRole } from '../types';
 import { 
   generateDecontaminationCertificatePDF, 
   getCertificatePdfFileName, 
@@ -105,8 +106,9 @@ export function DecontaminationCertificateHistoryModal({
 
   if (!isOpen) return null;
 
-  const isModerator = userRole === 'moderator';
-  const isAdmin = userRole === 'admin' || userRole === 'superadmin';
+  const normalizedRole = normalizeUserRole(userRole);
+  const isModerator = normalizedRole === 'moderator';
+  const isAdmin = normalizedRole === 'admin';
   const canApprove = isAdmin || isModerator;
   const canDelete = isAdmin || isModerator;
 
@@ -985,15 +987,13 @@ export function DecontaminationCertificateHistoryModal({
                     onClick={() => handleDeleteClick(detailsCert)}
                     disabled={deletingId === detailsCert.id}
                     className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 rounded-xl text-xs font-black uppercase flex items-center gap-2 transition-all disabled:opacity-40 cursor-pointer"
-                    title={isModerator ? "Excluir certificado do histórico" : "Solicitar exclusão do certificado ao Moderador"}
+                    title="Excluir certificado do histórico"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>
                       {deletingId === detailsCert.id 
                         ? 'Excluindo...' 
-                        : isModerator 
-                        ? 'Excluir' 
-                        : 'Solicitar Exclusão'}
+                        : 'Excluir'}
                     </span>
                   </button>
                 )}
@@ -1136,7 +1136,7 @@ export function DecontaminationCertificateHistoryModal({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white">Confirmar Exclusão de Certificado</h3>
-                  <p className="text-xs text-rose-300">Ação irreversível de Moderador</p>
+                  <p className="text-xs text-rose-300">Ação irreversível de Administrador ou Moderador</p>
                 </div>
               </div>
               <button

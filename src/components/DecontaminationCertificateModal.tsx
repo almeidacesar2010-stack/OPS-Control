@@ -40,6 +40,7 @@ import {
   OBJECTIVE_TEXT, 
   TANK_CLIENTS 
 } from '../types/decontamination';
+import { normalizeUserRole } from '../types';
 import { 
   generateDecontaminationCertificatePDF, 
   getNextReportNumber, 
@@ -94,7 +95,8 @@ export function DecontaminationCertificateModal({
 
   const isEditing = Boolean(editingCertificate);
 
-  const canDirectApprove = userRole === 'moderator' || userRole === 'admin';
+  const normalizedRole = normalizeUserRole(userRole);
+  const canDirectApprove = normalizedRole === 'moderator' || normalizedRole === 'admin';
 
   // Resolved user signature state with automatic Firestore fallback from user profile
   const [resolvedSignatureUrl, setResolvedSignatureUrl] = useState<string | undefined>(currentUserSignatureUrl);

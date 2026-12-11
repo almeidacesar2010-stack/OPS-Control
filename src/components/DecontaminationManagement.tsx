@@ -101,7 +101,7 @@ import {
   DECON_MIN_DATE_OBJ,
   isOpOnOrAfterMinDate
 } from '../utils/decontaminationUtils';
-import { UserRole } from '../types';
+import { UserRole, normalizeUserRole } from '../types';
 import { DecontaminationModal } from './DecontaminationModal';
 import { TankHistoryModal } from './TankHistoryModal';
 import { DecontaminationCertificateModal } from './DecontaminationCertificateModal';
@@ -172,7 +172,8 @@ export function DecontaminationManagement({
     return (rawOperations || []).filter(op => isOpOnOrAfterMinDate(op, DECON_MIN_DATE_OBJ));
   }, [rawOperations]);
 
-  const canDelete = userRole === 'admin' || userRole === 'moderator';
+  const normalizedRole = normalizeUserRole(userRole);
+  const canDelete = normalizedRole === 'admin' || normalizedRole === 'moderator';
   // Modal states
   const [isOpModalOpen, setIsOpModalOpen] = useState(false);
   const [editingOp, setEditingOp] = useState<DecontaminationOperation | null>(null);
@@ -281,6 +282,9 @@ export function DecontaminationManagement({
   };
 
   const handleDeleteCertificate = async (id: string) => {
+    if (!canDelete) {
+      throw new Error('Apenas Administradores e Moderadores podem excluir certificados.');
+    }
     try {
       await deleteDoc(doc(db, 'decontaminationCertificates', id));
       setCertificates(prev => prev.filter(c => c.id !== id));
@@ -291,6 +295,9 @@ export function DecontaminationManagement({
   };
 
   const handleApproveCertificate = async (certId: string, approverName: string, approverId: string) => {
+    if (!canDelete) {
+      throw new Error('Apenas Administradores e Moderadores podem aprovar certificados.');
+    }
     try {
       const now = new Date();
       const approvedDate = format(now, 'yyyy-MM-dd');
@@ -1929,9 +1936,9 @@ export function DecontaminationManagement({
                           {canDelete && (
                             <button
                               onClick={() => {
-                                if (userRole === 'admin' && onRequestDelete) {
+                                if (normalizedRole === 'admin' && onRequestDelete) {
                                   onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
-                                } else if (userRole === 'moderator') {
+                                } else if (normalizedRole === 'moderator') {
                                   onDeleteOperation(op.id);
                                 } else if (onRequestDelete) {
                                   onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');

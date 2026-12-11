@@ -173,7 +173,10 @@ export function DecontaminationManagement({
   }, [rawOperations]);
 
   const normalizedRole = normalizeUserRole(userRole);
-  const canDelete = normalizedRole === 'admin' || normalizedRole === 'moderator';
+  const canApprove = normalizedRole === 'admin' || normalizedRole === 'moderator';
+  const canDelete = canApprove;
+  const isCertApproved = (c: DecontaminationCertificate) =>
+    c.approvalStatus === 'approved' || (!c.approvalStatus && Boolean(c.approvedByName && c.approvedDate));
   // Modal states
   const [isOpModalOpen, setIsOpModalOpen] = useState(false);
   const [editingOp, setEditingOp] = useState<DecontaminationOperation | null>(null);
@@ -295,9 +298,10 @@ export function DecontaminationManagement({
   };
 
   const handleApproveCertificate = async (certId: string, approverName: string, approverId: string) => {
-    if (!canDelete) {
+    if (!canApprove) {
       throw new Error('Apenas Administradores e Moderadores podem aprovar certificados.');
     }
+    const safeApproverName = approverName?.trim() || currentUserName || 'Administrador';
     try {
       const now = new Date();
       const approvedDate = format(now, 'yyyy-MM-dd');
@@ -320,12 +324,12 @@ export function DecontaminationManagement({
 
       const updateData: any = {
         approvalStatus: 'approved' as const,
-        approvedByName: approverName,
+        approvedByName: safeApproverName,
         approvedById: approverId,
         approvedDate,
         approvedTime,
         approvedAt,
-        approvedBy: approverName,
+        approvedBy: safeApproverName,
         updatedAt: approvedAt
       };
 
@@ -345,7 +349,7 @@ export function DecontaminationManagement({
         approvedDate,
         approvedTime,
         approvedAt,
-        approvedByName: approverName,
+        approvedByName: safeApproverName,
         approvedById: approverId
       };
     } catch (e) {
@@ -738,12 +742,12 @@ export function DecontaminationManagement({
           >
             <History className="w-5 h-5 text-slate-500" />
             <span className="hidden sm:inline">Histórico Certificados</span>
-            {certificates.filter(c => c.approvalStatus === 'pending_approval').length > 0 && (
+            {certificates.filter(c => !isCertApproved(c)).length > 0 && (
               <span className="px-2 py-0.5 bg-amber-500 text-white rounded-full text-[10px] font-black animate-pulse" title="Certificados aguardando aprovação">
-                {certificates.filter(c => c.approvalStatus === 'pending_approval').length} pendente{certificates.filter(c => c.approvalStatus === 'pending_approval').length > 1 ? 's' : ''}
+                {certificates.filter(c => !isCertApproved(c)).length} pendente{certificates.filter(c => !isCertApproved(c)).length > 1 ? 's' : ''}
               </span>
             )}
-            {certificates.length > 0 && certificates.filter(c => c.approvalStatus === 'pending_approval').length === 0 && (
+            {certificates.length > 0 && certificates.filter(c => !isCertApproved(c)).length === 0 && (
               <span className="px-2 py-0.5 bg-blue-600 text-white rounded-full text-[10px] font-black">
                 {certificates.length}
               </span>
@@ -1935,17 +1939,7 @@ export function DecontaminationManagement({
 
                           {canDelete && (
                             <button
-                              onClick={() => {
-                                if (normalizedRole === 'admin' && onRequestDelete) {
-                                  onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
-                                } else if (normalizedRole === 'moderator') {
-                                  onDeleteOperation(op.id);
-                                } else if (onRequestDelete) {
-                                  onRequestDelete('Operação de Descontaminação', op.id, 'decontaminationOperations', op.equipmentNumber || 'Tanque');
-                                } else {
-                                  onDeleteOperation(op.id);
-                                }
-                              }}
+                              onClick={() => onDeleteOperation(op.id)}
                               className="p-2 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                               title="Excluir Operação"
                             >

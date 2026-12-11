@@ -117,7 +117,7 @@ import { PendingApprovals } from './components/PendingApprovals';
 import { PermissionsManagement } from './components/PermissionsManagement';
 import { FirstLoginModal } from './components/FirstLoginModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
-import { hashPassword, findUserByUsernameOrEmail, getUsernameInternalEmail } from './utils/authUtils';
+import { hashPassword, findUserByUsernameOrEmail, getUsernameInternalEmail, findMatchingUserDocs, pickBestUserDoc, syncRoleAcrossMatchingUserDocs, getTimestampMillis, getUserRolePriority } from './utils/authUtils';
 import { optimizeSignatureImage, saveUserProfileData } from './utils/userSignatureHelper';
 import { DeleteRequestModal } from './components/DeleteRequestModal';
 import { DeletionRequest, ModuleVisibilityConfig, UserRole, AppUser } from './types';
@@ -720,6 +720,7 @@ function AppContent() {
   const [isSubFamilyModalOpen, setIsSubFamilyModalOpen] = useState(false);
   const [expandedChart, setExpandedChart] = useState<string | null>(null);
   const seedingRef = useRef(false);
+  const syncedUidRef = useRef<string | null>(null);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [editingOrder, setEditingOrder] = useState<any>(null);
   const [osModalTab, setOsModalTab] = useState<'view' | 'edit'>('view');
@@ -915,29 +916,110 @@ function AppContent() {
           jobTitle: data.jobTitle || data.cargo || '',
           signatureUrl: data.signatureUrl || data.signature || data.digitalSignature || data.signatureBase64 || ''
         });
-      } else {
-        // If document doesn't exist under user.uid, try to heal by looking up by email
-        let healed = false;
-        if (user.email) {
-          try {
-            const q = query(collection(db, 'users'), where('email', '==', user.email.toLowerCase()), limit(1));
-            const snap = await getDocs(q);
-            if (!snap.empty) {
-              const matchedDoc = snap.docs[0];
-              const matchedData = matchedDoc.data();
-              await setDoc(userRef, {
-                ...matchedData,
-                id: user.uid,
-                updatedAt: serverTimestamp()
-              });
-              if (matchedDoc.id !== user.uid) {
-                await deleteDoc(doc(db, 'users', matchedDoc.id));
+
+        // One-time per session: reconcile across any matching legacy/duplicate user docs (by email, username, or name)
+        if (syncedUidRef.current !== user.uid) {
+          syncedUidRef.current = user.uid;
+          const baseUsername = String(data.username || user.email?.split('@')[0] || '')
+            .trim()
+            .toLowerCase()
+            .replace(/^@/, '')
+            .replace(/_[a-z0-9]{5}$/, '');
+          findMatchingUserDocs({
+            email: data.email,
+            authEmail: user.email,
+            username: baseUsername,
+            name: data.name || user.displayName
+          })
+            .then(async (matches) => {
+              const otherDocs = matches.filter(d => d.id !== user.uid);
+              if (otherDocs.length > 0) {
+                const bestOther = pickBestUserDoc(otherDocs.map(d => ({ id: d.id, data: () => d.data })));
+                const otherData = bestOther.data as any;
+                const otherRole = normalizeUserRole(otherData.role);
+                const otherModUpdated = otherData.roleUpdatedByModerator === true;
+                const currentModUpdated = data.roleUpdatedByModerator === true;
+                const otherRoleTs = getTimestampMillis(otherData.roleUpdatedAt);
+                const currentRoleTs = getTimestampMillis(data.roleUpdatedAt);
+                const otherTs = getTimestampMillis(otherData.updatedAt || otherData.createdAt);
+                const currentTs = getTimestampMillis(data.updatedAt || data.createdAt);
+                const otherPriority = getUserRolePriority(otherData.role);
+                const currentPriority = getUserRolePriority(role);
+
+                const shouldSyncRole =
+                  (otherModUpdated && !currentModUpdated) ||
+                  (otherModUpdated && currentModUpdated && otherRoleTs > currentRoleTs) ||
+                  (!currentModUpdated && otherPriority > currentPriority) ||
+                  (otherModUpdated === currentModUpdated && otherRoleTs === currentRoleTs && otherTs > currentTs && otherRole !== role);
+
+                if (shouldSyncRole && otherRole !== role) {
+                  await setDoc(userRef, {
+                    ...otherData,
+                    id: user.uid,
+                    role: otherRole,
+                    roleUpdatedByModerator: otherModUpdated,
+                    ...(otherData.roleUpdatedAt ? { roleUpdatedAt: otherData.roleUpdatedAt } : {}),
+                    updatedAt: serverTimestamp()
+                  }, { merge: true });
+                  setCurrentUserRole(otherRole);
+                } else if (String(data.role || '') !== role) {
+                  await setDoc(userRef, {
+                    role,
+                    updatedAt: serverTimestamp()
+                  }, { merge: true });
+                }
+              } else if (String(data.role || '') !== role) {
+                await setDoc(userRef, {
+                  role,
+                  updatedAt: serverTimestamp()
+                }, { merge: true });
               }
-              healed = true;
+            })
+            .catch(err => console.warn('User profile sync note:', err));
+        }
+      } else {
+        // If document doesn't exist under user.uid, try to heal by looking up by email, username, or name variants
+        let healed = false;
+        try {
+          const baseUsername = String(user.email?.split('@')[0] || '')
+            .trim()
+            .toLowerCase()
+            .replace(/^@/, '')
+            .replace(/_[a-z0-9]{5}$/, '');
+          const matches = await findMatchingUserDocs({
+            authEmail: user.email,
+            username: baseUsername,
+            name: user.displayName
+          });
+          if (matches.length > 0) {
+            const best = pickBestUserDoc(matches.map(m => ({ id: m.id, data: () => m.data })));
+            const { migratedToUid: _ignoredMigrated, ...matchedData } = best.data as any;
+            const healedRole = normalizeUserRole(matchedData.role);
+            await setDoc(userRef, {
+              ...matchedData,
+              id: user.uid,
+              role: healedRole,
+              updatedAt: serverTimestamp()
+            }, { merge: true });
+            setCurrentUserRole(healedRole);
+            if (best.docId !== user.uid) {
+              if (healedRole === 'moderator' || user.email === 'almeidacesar2010@gmail.com') {
+                try {
+                  await deleteDoc(doc(db, 'users', best.docId));
+                } catch {}
+              } else {
+                try {
+                  await setDoc(doc(db, 'users', best.docId), {
+                    migratedToUid: user.uid,
+                    updatedAt: serverTimestamp()
+                  }, { merge: true });
+                } catch {}
+              }
             }
-          } catch (healErr) {
-            console.error('Auto-heal error:', healErr);
+            healed = true;
           }
+        } catch (healErr) {
+          console.error('Auto-heal error:', healErr);
         }
 
         if (!healed) {
@@ -1342,16 +1424,34 @@ function AppContent() {
         // If docId is different from Firebase Auth UID, sync Firestore doc to newUid
         if (docId !== newUid) {
           const userRef = doc(db, 'users', newUid);
+          const { migratedToUid: _ignoredMigrated, ...cleanUserDocData } = userDocData as any;
+          const normalizedLoginRole = normalizeUserRole(cleanUserDocData.role);
           await setDoc(userRef, {
-            ...userDocData,
+            ...cleanUserDocData,
             id: newUid,
-            email: authEmail,
+            email: userCredential.user.email || authEmail,
+            role: normalizedLoginRole,
+            ...(cleanUserDocData.roleUpdatedAt ? { roleUpdatedAt: cleanUserDocData.roleUpdatedAt } : {}),
+            ...(cleanUserDocData.roleUpdatedByModerator !== undefined ? { roleUpdatedByModerator: cleanUserDocData.roleUpdatedByModerator } : {}),
             updatedAt: serverTimestamp()
-          });
-          try {
-            await deleteDoc(doc(db, 'users', docId));
-          } catch (delErr) {
-            console.error('Error deleting old user doc:', delErr);
+          }, { merge: true });
+          // Only moderators have Firestore delete permission on /users/{userId}.
+          // Non-moderators mark the legacy doc as migrated so moderators can clean it up without triggering permission errors.
+          if (normalizedLoginRole === 'moderator' || userCredential.user.email === 'almeidacesar2010@gmail.com') {
+            try {
+              await deleteDoc(doc(db, 'users', docId));
+            } catch (delErr) {
+              console.warn('Note deleting old user doc:', delErr);
+            }
+          } else {
+            try {
+              await setDoc(doc(db, 'users', docId), {
+                migratedToUid: newUid,
+                updatedAt: serverTimestamp()
+              }, { merge: true });
+            } catch (migErr) {
+              console.warn('Note marking migrated user doc:', migErr);
+            }
           }
         }
 
@@ -3772,20 +3872,36 @@ const generatePDF = (order: any) => {
   const handleUpdateUserRole = async (userId: string, newRole: UserRole) => {
     if (!user) return;
     try {
-      await updateDoc(doc(db, 'users', userId), {
-        role: newRole,
+      const normalizedNewRole = normalizeUserRole(newRole);
+      const rolePayload = {
+        role: normalizedNewRole,
+        roleUpdatedByModerator: true,
+        roleUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp()
-      });
+      };
+
+      await updateDoc(doc(db, 'users', userId), rolePayload);
 
       const targetUser = appUsers.find(u => u.id === userId);
+      // Sync any duplicate docs in Firestore (across email, username, name, @opscontrol.internal/@opscontrol.com/@oeg.local)
+      await syncRoleAcrossMatchingUserDocs(
+        userId,
+        {
+          email: targetUser?.email,
+          username: targetUser?.username || targetUser?.email?.split('@')[0],
+          name: targetUser?.name
+        },
+        rolePayload
+      );
+
       await addAuditLog(
         'UPDATE',
         'USER',
         userId,
-        `Alterou o perfil do usuário ${targetUser?.name || userId} para ${newRole.toUpperCase()}.`
+        `Alterou o perfil do usuário ${targetUser?.name || userId} para ${normalizedNewRole.toUpperCase()}.`
       );
 
-      setSuccessMessage(`Perfil do usuário atualizado para ${newRole.toUpperCase()}!`);
+      setSuccessMessage(`Perfil do usuário atualizado para ${normalizedNewRole.toUpperCase()}!`);
       setTimeout(() => setSuccessMessage(null), 4000);
     } catch (err: any) {
       console.error("Error updating user role:", err);
@@ -3804,12 +3920,15 @@ const generatePDF = (order: any) => {
       if (cleanUsername.startsWith('@')) cleanUsername = cleanUsername.slice(1);
       const cleanSig = (data.signatureUrl || '').trim();
       const cleanJob = (data.jobTitle || '').trim();
+      const normalizedRole = normalizeUserRole(data.role);
 
       const updateData: any = {
         name: data.name.trim(),
         username: cleanUsername,
         email: data.email.trim(),
-        role: data.role,
+        role: normalizedRole,
+        roleUpdatedByModerator: true,
+        roleUpdatedAt: serverTimestamp(),
         jobTitle: cleanJob,
         cargo: cleanJob,
         signatureUrl: cleanSig,
@@ -3827,12 +3946,18 @@ const generatePDF = (order: any) => {
 
       await setDoc(doc(db, 'users', userId), updateData, { merge: true });
 
-      setAppUsers(prev => prev.map(u => u.id === userId ? {
+      const syncedDuplicateIds = await syncRoleAcrossMatchingUserDocs(
+        userId,
+        { email: data.email.trim(), username: cleanUsername, name: data.name.trim() },
+        updateData
+      );
+
+      setAppUsers(prev => prev.map(u => (u.id === userId || syncedDuplicateIds.includes(u.id)) ? {
         ...u,
         name: data.name.trim(),
         username: cleanUsername,
         email: data.email.trim(),
-        role: data.role,
+        role: normalizedRole,
         jobTitle: cleanJob,
         cargo: cleanJob,
         signatureUrl: cleanSig
@@ -3842,7 +3967,7 @@ const generatePDF = (order: any) => {
         'UPDATE',
         'USER',
         userId,
-        `Atualizou as informações do perfil do usuário "${data.name}" (${data.role.toUpperCase()}).`
+        `Atualizou as informações do perfil do usuário "${data.name}" (${normalizedRole.toUpperCase()}).`
       );
 
       setSuccessMessage(`Perfil do usuário "${data.name}" atualizado com sucesso!`);

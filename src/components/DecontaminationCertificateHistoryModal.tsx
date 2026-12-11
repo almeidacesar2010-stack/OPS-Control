@@ -112,10 +112,13 @@ export function DecontaminationCertificateHistoryModal({
   const canApprove = isAdmin || isModerator;
   const canDelete = isAdmin || isModerator;
 
+  const isCertApproved = (cert: DecontaminationCertificate) =>
+    cert.approvalStatus === 'approved' || (!cert.approvalStatus && Boolean(cert.approvedByName && cert.approvedDate));
+
   // Filter certificates by search term and status filter
   const filteredCertificates = certificates.filter(cert => {
-    const isApproved = cert.approvalStatus === 'approved' || (!cert.approvalStatus && Boolean(cert.approvedByName && cert.approvedDate));
-    const isPending = cert.approvalStatus === 'pending_approval' || (!cert.approvalStatus && !isApproved);
+    const isApproved = isCertApproved(cert);
+    const isPending = !isApproved;
 
     // Status filter
     if (statusFilter === 'approved' && !isApproved) return false;
@@ -444,7 +447,7 @@ export function DecontaminationCertificateHistoryModal({
                     : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                 }`}
               >
-                Aprovados ({certificates.filter(c => c.approvalStatus === 'approved' || (!c.approvalStatus && Boolean(c.approvedByName && c.approvedDate))).length})
+                Aprovados ({certificates.filter(c => isCertApproved(c)).length})
               </button>
               <button
                 type="button"
@@ -455,7 +458,7 @@ export function DecontaminationCertificateHistoryModal({
                     : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                 }`}
               >
-                Aguardando ({certificates.filter(c => c.approvalStatus === 'pending_approval' || (!c.approvalStatus && !c.approvedByName && !c.approvedBy)).length})
+                Aguardando ({certificates.filter(c => !isCertApproved(c)).length})
               </button>
             </div>
           </div>
@@ -486,8 +489,8 @@ export function DecontaminationCertificateHistoryModal({
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                     {filteredCertificates.map(cert => {
-                      const isApproved = cert.approvalStatus === 'approved' || (!cert.approvalStatus && Boolean(cert.approvedByName && cert.approvedDate));
-                      const isPending = cert.approvalStatus === 'pending_approval' || (!cert.approvalStatus && !isApproved);
+                      const isApproved = isCertApproved(cert);
+                      const isPending = !isApproved;
                       const issuerDisplay = cert.issuerName || cert.responsibleName || 'Inspetor OEG';
                       const issuerDateDisplay = formatCertificateDate(cert.issueDate || cert.createdAt);
                       const issuerTimeDisplay = cert.issueTime || '';
@@ -935,7 +938,7 @@ export function DecontaminationCertificateHistoryModal({
             {/* Footer Actions */}
             <div className="p-6 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="flex flex-wrap items-center gap-2">
-                {(detailsCert.approvalStatus === 'pending_approval' || (!detailsCert.approvalStatus && !detailsCert.approvedByName && !detailsCert.approvedBy)) && canApprove && onApproveCertificate && (
+                {!isCertApproved(detailsCert) && canApprove && onApproveCertificate && (
                   <button
                     type="button"
                     onClick={() => handleApproveClick(detailsCert)}

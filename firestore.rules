@@ -16,8 +16,8 @@ service cloud.firestore {
       return isAuthenticated() &&
         (
           (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role is string &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.lower() in ['moderator', 'moderador']) ||
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') is string &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '').trim().lower() in ['moderator', 'moderador']) ||
           (request.auth.token.email != null && request.auth.token.email == "almeidacesar2010@gmail.com")
         );
     }
@@ -26,8 +26,8 @@ service cloud.firestore {
       return isAuthenticated() &&
         (
           (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role is string &&
-           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role.lower() in ['moderator', 'moderador', 'admin', 'adm', 'administrador', 'superadmin']) ||
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') is string &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '').trim().lower() in ['moderator', 'moderador', 'admin', 'adm', 'administrador', 'superadmin']) ||
           (request.auth.token.email != null && request.auth.token.email == "almeidacesar2010@gmail.com")
         );
     }

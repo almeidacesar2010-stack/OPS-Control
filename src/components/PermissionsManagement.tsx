@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   ShieldCheck, 
   ShieldAlert, 
@@ -41,9 +41,12 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { collection, addDoc, updateDoc, deleteDoc, doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { db } from '../firebase';
-import { AppUser, UserRole, ModuleVisibilityConfig, DEFAULT_MODULE_VISIBILITY, normalizeModuleVisibility } from '../types';
-import { hashPassword, getUsernameInternalEmail } from '../utils/authUtils';
+import { AppUser, UserRole, ModuleVisibilityConfig, DEFAULT_MODULE_VISIBILITY, normalizeModuleVisibility, normalizeUserRole } from '../types';
+import { hashPassword, getUsernameInternalEmail, syncRoleAcrossMatchingUserDocs, pickBestUserDoc } from '../utils/authUtils';
 import { optimizeSignatureImage } from '../utils/userSignatureHelper';
 
 interface PermissionsManagementProps {
@@ -140,6 +143,78 @@ export function PermissionsManagement({
   useEffect(() => {
     setLocalConfig(normalizeModuleVisibility(moduleVisibility));
   }, [moduleVisibility]);
+
+  // One-time reconciliation per session: clean up migrated legacy docs and sync authoritative roles across duplicate docs
+  const reconciledKeysRef = useRef<Set<string>>(new Set());
+  const cleanedMigratedIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (currentUserRole !== 'moderator' || appUsers.length === 0) return;
+
+    const existingIds = new Set(appUsers.map(u => u.id));
+    appUsers.forEach(u => {
+      if (
+        u.migratedToUid &&
+        u.migratedToUid !== u.id &&
+        existingIds.has(u.migratedToUid) &&
+        !cleanedMigratedIdsRef.current.has(u.id)
+      ) {
+        cleanedMigratedIdsRef.current.add(u.id);
+        deleteDoc(doc(db, 'users', u.id)).catch(err =>
+          console.warn('Migrated legacy doc cleanup note:', err)
+        );
+      }
+    });
+
+    if (appUsers.length < 2) return;
+
+    const groups = new Map<string, AppUser[]>();
+    appUsers.forEach(u => {
+      const nameKey = String(u.name || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ');
+      const userBase = String(u.username || u.email?.split('@')[0] || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^@/, '')
+        .replace(/_[a-z0-9]{5}$/, '')
+        .replace(/[^a-z0-9]/g, '');
+      const key = nameKey && nameKey.length >= 3 ? `name:${nameKey}` : (userBase ? `user:${userBase}` : '');
+      if (!key) return;
+      const list = groups.get(key) || [];
+      list.push(u);
+      groups.set(key, list);
+    });
+
+    groups.forEach((group, key) => {
+      if (group.length < 2 || reconciledKeysRef.current.has(key)) return;
+      const roles = new Set(group.map(u => normalizeUserRole(u.role)));
+      if (roles.size <= 1) {
+        reconciledKeysRef.current.add(key);
+        return;
+      }
+      reconciledKeysRef.current.add(key);
+      const best = pickBestUserDoc(group.map(u => ({ id: u.id, data: () => u })));
+      const bestRole = normalizeUserRole(best.data.role);
+      group.forEach(u => {
+        if (normalizeUserRole(u.role) !== bestRole) {
+          setDoc(doc(db, 'users', u.id), {
+            role: bestRole,
+            roleUpdatedByModerator: Boolean((best.data as any).roleUpdatedByModerator),
+            roleUpdatedAt: (best.data as any).roleUpdatedAt || serverTimestamp(),
+            updatedAt: serverTimestamp()
+          }, { merge: true }).catch(err => console.warn('Duplicate user role reconciliation note:', err));
+        }
+      });
+    });
+  }, [appUsers, currentUserRole]);
+
+  const visibleUsers = React.useMemo(() => {
+    const existingIds = new Set(appUsers.map(u => u.id));
+    return appUsers.filter(u => !(u.migratedToUid && u.migratedToUid !== u.id && existingIds.has(u.migratedToUid)));
+  }, [appUsers]);
 
   // User edit state
   const [editingUser, setEditingUser] = useState<AppUser | null>(null);
@@ -243,25 +318,41 @@ export function PermissionsManagement({
         return;
       }
 
-      // Check username uniqueness
-      const duplicate = appUsers.find(
-        u => u.id !== editingUser.id && (u.username || '').toLowerCase() === cleanUsername
-      );
+      const editingEmailLower = (editingUser.email || '').trim().toLowerCase();
+      const editingUsernameLower = (editingUser.username || (editingEmailLower.split('@')[0] || '')).trim().toLowerCase().replace(/^@/, '');
+
+      // Check username uniqueness against genuinely different users (allow legacy duplicate docs of the same user)
+      const duplicate = appUsers.find(u => {
+        if (u.id === editingUser.id) return false;
+        const uUsername = (u.username || '').trim().toLowerCase().replace(/^@/, '');
+        if (uUsername !== cleanUsername) return false;
+        const uEmail = (u.email || '').trim().toLowerCase();
+        const isSameAccountDuplicate =
+          (editingEmailLower && uEmail === editingEmailLower) ||
+          (editingUsernameLower && uUsername === editingUsernameLower) ||
+          uEmail === getUsernameInternalEmail(cleanUsername) ||
+          uEmail === `${cleanUsername}@opscontrol.com` ||
+          uEmail === `${cleanUsername}@oeg.local`;
+        return !isSameAccountDuplicate;
+      });
       if (duplicate) {
         setSaveError(`O nome de usuário "${cleanUsername}" já está em uso por outro usuário.`);
         setIsSavingEdit(false);
         return;
       }
 
-      const emailVal = editForm.email.trim().toLowerCase() || `${cleanUsername}@opscontrol.com`;
+      const emailVal = editForm.email.trim().toLowerCase() || getUsernameInternalEmail(cleanUsername);
       const cleanSig = (editForm.signatureUrl || '').trim();
       const cleanJob = editForm.jobTitle.trim();
+      const normalizedRole = normalizeUserRole(editForm.role);
 
       const userUpdatePayload = {
         name: editForm.name.trim(),
         username: cleanUsername,
         email: emailVal,
-        role: editForm.role,
+        role: normalizedRole,
+        roleUpdatedByModerator: true,
+        roleUpdatedAt: serverTimestamp(),
         jobTitle: cleanJob,
         cargo: cleanJob,
         signatureUrl: cleanSig,
@@ -277,13 +368,18 @@ export function PermissionsManagement({
           name: editForm.name.trim(),
           username: cleanUsername,
           email: emailVal,
-          role: editForm.role,
+          role: normalizedRole,
           jobTitle: cleanJob,
           signatureUrl: cleanSig
         });
       }
       
       await setDoc(doc(db, 'users', editingUser.id), userUpdatePayload, { merge: true });
+      await syncRoleAcrossMatchingUserDocs(
+        editingUser.id,
+        { email: emailVal, username: cleanUsername, name: editForm.name.trim() },
+        userUpdatePayload
+      );
 
       await addDoc(collection(db, 'auditLogs'), {
         userId: currentUserId,
@@ -292,7 +388,7 @@ export function PermissionsManagement({
         action: 'UPDATE',
         entity: 'USER',
         entityId: editingUser.id,
-        details: `Atualizou o perfil do usuário "${editForm.name}" (Cargo: ${editForm.jobTitle || 'N/A'}, Perfil: ${editForm.role.toUpperCase()}).`,
+        details: `Atualizou o perfil do usuário "${editForm.name}" (Cargo: ${editForm.jobTitle || 'N/A'}, Perfil: ${normalizedRole.toUpperCase()}).`,
         timestamp: serverTimestamp()
       });
 
@@ -349,12 +445,22 @@ export function PermissionsManagement({
     try {
       const passwordHash = await hashPassword(finalPass);
 
-      await updateDoc(doc(db, 'users', userToResetPassword.id), {
+      const passPayload = {
         passwordHash,
         mustChangePassword: false,
         isFirstLoginCompleted: true,
         updatedAt: serverTimestamp()
-      });
+      };
+      await updateDoc(doc(db, 'users', userToResetPassword.id), passPayload);
+      await syncRoleAcrossMatchingUserDocs(
+        userToResetPassword.id,
+        {
+          email: userToResetPassword.email,
+          username: userToResetPassword.username || userToResetPassword.email?.split('@')[0],
+          name: userToResetPassword.name
+        },
+        passPayload
+      );
 
       await addDoc(collection(db, 'auditLogs'), {
         userId: currentUserId,
@@ -455,11 +561,14 @@ export function PermissionsManagement({
       const cleanSig = (accessForm.signatureUrl || '').trim();
       const cleanJob = accessForm.jobTitle.trim();
 
-      const newUserRef = await addDoc(collection(db, 'users'), {
+      const normalizedNewRole = normalizeUserRole(accessForm.role);
+      const userPayload = {
         name: nameVal,
         username: cleanUsername,
         email: generatedEmail,
-        role: accessForm.role,
+        role: normalizedNewRole,
+        roleUpdatedByModerator: true,
+        roleUpdatedAt: serverTimestamp(),
         jobTitle: cleanJob,
         cargo: cleanJob,
         signatureUrl: cleanSig,
@@ -473,7 +582,30 @@ export function PermissionsManagement({
         isFirstLoginCompleted: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
-      });
+      };
+
+      // Provision Firebase Auth identity immediately so Firestore doc ID === Auth UID
+      let createdDocId = '';
+      let secondaryApp: any = null;
+      try {
+        secondaryApp = initializeApp(firebaseConfig, `UserCreate-${Date.now()}`);
+        const secondaryAuth = getAuth(secondaryApp);
+        const userCred = await createUserWithEmailAndPassword(secondaryAuth, generatedEmail, passwordHash);
+        await updateProfile(userCred.user, { displayName: nameVal }).catch(() => {});
+        createdDocId = userCred.user.uid;
+        await setDoc(doc(db, 'users', createdDocId), {
+          id: createdDocId,
+          ...userPayload
+        }, { merge: true });
+      } catch (authCreateErr) {
+        console.warn('Secondary auth user creation fallback:', authCreateErr);
+        const newUserRef = await addDoc(collection(db, 'users'), userPayload);
+        createdDocId = newUserRef.id;
+      } finally {
+        if (secondaryApp) {
+          await deleteApp(secondaryApp).catch(() => {});
+        }
+      }
 
       await addDoc(collection(db, 'auditLogs'), {
         userId: currentUserId,
@@ -481,7 +613,7 @@ export function PermissionsManagement({
         userEmail: 'moderador@opscontrol.com',
         action: 'CREATE',
         entity: 'USER',
-        entityId: newUserRef.id,
+        entityId: createdDocId,
         details: `Cadastrou o novo usuário "@${cleanUsername}" (${nameVal} - ${accessForm.jobTitle ? `Cargo: ${accessForm.jobTitle} - ` : ''}${accessForm.role.toUpperCase()}) com senha definida pelo moderador.`,
         timestamp: serverTimestamp()
       });
@@ -683,7 +815,7 @@ export function PermissionsManagement({
             <div>
               <h2 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-tight flex items-center gap-2">
                 <Users className="w-5 h-5 text-blue-500" />
-                Usuários Registrados ({appUsers.length})
+                Usuários Registrados ({visibleUsers.length})
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 Como Moderador, você pode visualizar dados dos usuários, alterar perfis de acesso, ativar/desativar contas e definir/redefinir senhas de acesso.
@@ -701,7 +833,7 @@ export function PermissionsManagement({
 
           {/* Users Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {appUsers.map(usr => {
+            {visibleUsers.map(usr => {
               const isActive = (usr.status || 'active') === 'active';
               const isFirstLoginCompleted = usr.isFirstLoginCompleted ?? (!usr.mustChangePassword);
 

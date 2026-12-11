@@ -157,6 +157,9 @@ export interface AppUser {
   createdAt: any;
   updatedAt?: any;
   lastLoginAt?: any;
+  migratedToUid?: string;
+  roleUpdatedAt?: any;
+  roleUpdatedByModerator?: boolean;
 }
 
 export interface InspectionCheck {

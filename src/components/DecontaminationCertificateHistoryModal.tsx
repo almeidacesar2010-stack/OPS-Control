@@ -385,8 +385,8 @@ export function DecontaminationCertificateHistoryModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[32px] w-full max-w-6xl shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md overflow-y-auto">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[32px] w-full max-w-[96vw] 2xl:max-w-7xl shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
           {/* Header Bar */}
           <div className="p-6 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
             <div className="flex items-center gap-4">
@@ -464,9 +464,9 @@ export function DecontaminationCertificateHistoryModal({
           </div>
 
           {/* List Table */}
-          <div className="p-6 overflow-y-auto flex-1 custom-scrollbar">
+          <div className="p-4 sm:p-6 flex-1 min-h-0 flex flex-col">
             {filteredCertificates.length === 0 ? (
-              <div className="text-center py-16 text-slate-400 font-bold space-y-3">
+              <div className="text-center py-16 text-slate-400 font-bold space-y-3 overflow-y-auto">
                 <FileText className="w-12 h-12 mx-auto text-slate-300 dark:text-slate-700" />
                 <p className="text-sm">Nenhum certificado emitido encontrado.</p>
                 <p className="text-xs text-slate-500 font-normal">
@@ -474,20 +474,20 @@ export function DecontaminationCertificateHistoryModal({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                <table className="w-full text-left text-xs font-bold">
-                  <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
+              <div className="flex-1 min-h-0 overflow-auto custom-scrollbar border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                <table className="w-full text-left text-xs font-bold border-collapse">
+                  <thead className="sticky top-0 z-20 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                     <tr>
-                      <th className="p-3.5">Nº Relatório</th>
-                      <th className="p-3.5">Cliente</th>
-                      <th className="p-3.5">Tanques Inclusos</th>
-                      <th className="p-3.5">Emissor (Data/Hora)</th>
-                      <th className="p-3.5">Aprovador (Data/Hora)</th>
-                      <th className="p-3.5 text-center">Status</th>
-                      <th className="p-3.5 text-right">Ações</th>
+                      <th className="p-3 whitespace-nowrap">Nº Relatório</th>
+                      <th className="p-3 whitespace-nowrap">Cliente</th>
+                      <th className="p-3 whitespace-nowrap">Tanques Inclusos</th>
+                      <th className="p-3 whitespace-nowrap">Emissor (Data/Hora)</th>
+                      <th className="p-3 whitespace-nowrap">Aprovador (Data/Hora)</th>
+                      <th className="p-3 text-center whitespace-nowrap">Status</th>
+                      <th className="p-3 text-right whitespace-nowrap sticky right-0 z-30 bg-slate-100 dark:bg-slate-800 border-l border-slate-200/80 dark:border-slate-700/80 shadow-[-8px_0_16px_-10px_rgba(15,23,42,0.18)]">Ações</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
                     {filteredCertificates.map(cert => {
                       const isApproved = isCertApproved(cert);
                       const isPending = !isApproved;
@@ -502,8 +502,8 @@ export function DecontaminationCertificateHistoryModal({
                       const tankCount = cert.tankCount || cert.tanks?.length || 0;
 
                       return (
-                        <tr key={cert.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
-                          <td className="p-3.5 text-blue-600 dark:text-blue-400 font-black uppercase tracking-wider">
+                        <tr key={cert.id} className="group hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors">
+                          <td className="p-3 text-blue-600 dark:text-blue-400 font-black uppercase tracking-wider whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setDetailsCert(cert)}
@@ -570,15 +570,15 @@ export function DecontaminationCertificateHistoryModal({
                               </span>
                             )}
                           </td>
-                          <td className="p-3.5 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                          <td className="p-3 text-right sticky right-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 transition-colors border-l border-slate-200/80 dark:border-slate-800 shadow-[-8px_0_16px_-10px_rgba(15,23,42,0.18)]">
+                            <div className="flex items-center justify-end gap-1.5 flex-nowrap whitespace-nowrap">
                               {/* Action: Approve if pending (Prominent) */}
                               {isPending && canApprove && onApproveCertificate && (
                                 <button
                                   type="button"
                                   onClick={() => handleApproveClick(cert)}
                                   disabled={approvingId === cert.id}
-                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/20 active:scale-95 disabled:opacity-50 cursor-pointer"
+                                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all shadow-md shadow-emerald-500/20 active:scale-95 disabled:opacity-50 cursor-pointer shrink-0"
                                   title="Aprovar certificado oficialmente"
                                 >
                                   <Check className="w-3.5 h-3.5" />
@@ -590,7 +590,7 @@ export function DecontaminationCertificateHistoryModal({
                               <button
                                 type="button"
                                 onClick={() => setDetailsCert(cert)}
-                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
+                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all active:scale-95 cursor-pointer shrink-0"
                                 title="Consultar todos os dados do certificado"
                               >
                                 <Info className="w-3.5 h-3.5 text-blue-500" />
@@ -602,7 +602,7 @@ export function DecontaminationCertificateHistoryModal({
                                 <button
                                   type="button"
                                   onClick={() => onEditCertificate(cert)}
-                                  className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
+                                  className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all active:scale-95 cursor-pointer shrink-0"
                                   title="Editar dados deste certificado (reabre formulário preenchido)"
                                 >
                                   <Edit3 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
@@ -614,7 +614,7 @@ export function DecontaminationCertificateHistoryModal({
                               <button
                                 type="button"
                                 onClick={() => handleOpenPdfPreview(cert)}
-                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all active:scale-95 cursor-pointer"
+                                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 transition-all active:scale-95 cursor-pointer shrink-0"
                                 title="Visualizar PDF na tela"
                               >
                                 <Eye className="w-3.5 h-3.5 text-emerald-500" />
@@ -625,7 +625,7 @@ export function DecontaminationCertificateHistoryModal({
                               <button
                                 type="button"
                                 onClick={() => handleDownloadPDF(cert)}
-                                className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer"
+                                className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-[10px] font-black uppercase flex items-center gap-1.5 transition-all shadow-xs active:scale-95 cursor-pointer shrink-0"
                                 title="Baixar PDF com nome oficial"
                               >
                                 <Download className="w-3.5 h-3.5" />
@@ -638,7 +638,7 @@ export function DecontaminationCertificateHistoryModal({
                                   type="button"
                                   onClick={() => handleDeleteClick(cert)}
                                   disabled={deletingId === cert.id}
-                                  className="p-1.5 text-slate-400 hover:text-rose-600 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors disabled:opacity-40 cursor-pointer"
+                                  className="p-2 text-rose-500 hover:text-white bg-rose-50 hover:bg-rose-600 dark:bg-rose-950/40 dark:hover:bg-rose-600 border border-rose-200/80 dark:border-rose-800/60 rounded-xl transition-colors disabled:opacity-40 cursor-pointer shrink-0"
                                   title="Excluir certificado do histórico"
                                 >
                                   <Trash2 className="w-4 h-4" />
